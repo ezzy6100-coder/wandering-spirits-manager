@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wandering Spirits Manager</title><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root{--g:#344c40;--gold:#b58b4b;--bg:#f4f1e9;--paper:#fffdf8;--line:#e4dfd3}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#252b27;font:15px Arial}
+header{background:var(--g);color:white;text-align:center;padding:25px}.brand{font:30px Georgia,serif}.sub{font-size:11px;letter-spacing:2px;color:#d9d5c8}
+main{max-width:850px;margin:24px auto;padding:0 14px}.card{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:15px}
+h2{font:23px Georgia,serif;color:var(--g);margin:0 0 14px}label{display:block;font-size:12px;color:#747c75;margin:10px 0 4px}input,button{font:inherit;padding:11px;border-radius:8px;border:1px solid var(--line)}input{width:100%}button{background:var(--gold);color:white;border:0;font-weight:bold;cursor:pointer;margin-top:10px}.muted{color:#747c75;font-size:12px}.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}.hidden{display:none}.status{padding:10px;background:#eee9dd;border-radius:8px;margin-top:10px;white-space:pre-wrap}
+</style></head><body>
+<header><div class="brand">Wandering Spirits</div><div class="sub">BUSINESS MANAGER</div></header>
+<main>
+<section class="card" id="setup"><h2>Connect your business workspace</h2>
+<p class="muted">Enter your Supabase project URL and public anon key. Your private service-role and Square credentials belong only in the server environment, never in this page.</p>
+<label>Supabase project URL</label><input id="url" placeholder="https://your-project.supabase.co">
+<label>Supabase anon / publishable key</label><input id="anon" placeholder="Public client key">
+<button id="connect">Connect</button><div id="msg" class="status hidden"></div></section>
+<section class="card hidden" id="login"><h2>Business login</h2><label>Email</label><input id="email" type="email"><label>Password</label><input id="password" type="password"><button id="signin">Sign in</button><button id="signup" style="background:#344c40">Create account</button><div id="authmsg" class="status hidden"></div></section>
+<section class="card hidden" id="dashboard"><div style="display:flex;justify-content:space-between;gap:10px"><h2>Dashboard</h2><button id="logout" style="margin:0">Sign out</button></div><p class="muted">Your cloud workspace is connected. This starter build establishes secure sign-in and backend connections; quote and booking screens will be enabled after the database migration and Square setup are complete.</p><button id="health">Check integrations</button><div id="healthmsg" class="status hidden"></div></section>
+</main>
+<script>
+let client=null,session=null;
+const $=id=>document.getElementById(id);
+function show(id,on=true){$(id).classList.toggle('hidden',!on)}
+$('connect').onclick=async()=>{try{const u=$('url').value.trim(),k=$('anon').value.trim();if(!u||!k)throw Error('Enter both Supabase values.');client=window.supabase.createClient(u,k);localStorage.setItem('ws_supabase_url',u);localStorage.setItem('ws_supabase_anon',k);$('msg').textContent='Supabase client configured. Sign in below.';show('msg');show('login');}catch(e){$('msg').textContent=e.message;show('msg')}};
+const savedUrl=localStorage.getItem('ws_supabase_url'),savedKey=localStorage.getItem('ws_supabase_anon');if(savedUrl&&savedKey){$('url').value=savedUrl;$('anon').value=savedKey;client=window.supabase.createClient(savedUrl,savedKey);show('login')}
+async function auth(mode){try{if(!client)throw Error('Connect Supabase first.');let email=$('email').value,password=$('password').value;if(mode==='in'){const r=await client.auth.signInWithPassword({email,password});if(r.error)throw r.error;session=r.data.session;show('dashboard');show('login',false)}else{const r=await client.auth.signUp({email,password});if(r.error)throw r.error;$('authmsg').textContent='Account created. If email confirmation is enabled, confirm your email and then sign in.';show('authmsg')}}catch(e){$('authmsg').textContent=e.message;show('authmsg')}}
+$('signin').onclick=()=>auth('in');$('signup').onclick=()=>auth('up');$('logout').onclick=async()=>{await client.auth.signOut();show('dashboard',false);show('login')};
+$('health').onclick=async()=>{try{const r=await fetch('/api/health');const d=await r.json();$('healthmsg').textContent=JSON.stringify(d,null,2);show('healthmsg')}catch(e){$('healthmsg').textContent=e.message;show('healthmsg')}};
+</script></body></html>

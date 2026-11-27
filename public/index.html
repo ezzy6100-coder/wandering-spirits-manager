@@ -1,0 +1,1022 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Wandering Spirits | Business Manager</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+<style>
+:root {
+  --bg:#111210;--panel:#1c1e1a;--panel2:#252821;
+  --gold:#c6a66b;--gold-light:#e1c58f;--text:#f3f0e9;
+  --muted:#aaa99f;--border:#393b33;--danger:#e28b80;--success:#9fca9c;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Arial,Helvetica,sans-serif;line-height:1.5}
+header{padding:28px 20px 22px;text-align:center;border-bottom:1px solid var(--border);background:#171814}
+.brand{color:var(--gold-light);font-family:Georgia,serif;font-size:30px;letter-spacing:2px}
+.sub{color:var(--muted);font-size:10px;letter-spacing:3px;margin-top:5px}
+.container{width:min(1100px,94%);margin:28px auto 60px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:24px;margin-bottom:20px}
+h1,h2,h3{font-family:Georgia,serif;font-weight:normal}
+h2{color:var(--gold-light);margin-top:0}
+h3{color:var(--gold);margin-bottom:8px}
+p{color:var(--muted)}
+.small{font-size:12px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+label{display:block;font-size:13px;color:var(--gold-light);margin-bottom:6px}
+input,select,textarea{width:100%;padding:12px;color:var(--text);background:#11130f;border:1px solid var(--border);border-radius:7px;font-size:15px;outline:none}
+input:focus,select:focus,textarea:focus{border-color:var(--gold)}
+textarea{min-height:85px;resize:vertical}
+.field{margin-bottom:16px}
+button{border:0;border-radius:7px;padding:12px 18px;background:var(--gold);color:#171711;font-weight:bold;cursor:pointer;font-size:14px}
+button:hover{background:var(--gold-light)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.secondary{color:var(--text);background:var(--panel2);border:1px solid var(--border)}
+button.danger{color:white;background:#753d38}
+.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.status{padding:11px 14px;background:var(--panel2);border:1px solid var(--border);border-radius:7px;margin-bottom:16px;font-size:13px;color:var(--muted)}
+.status.success{color:var(--success)}
+.status.error{color:var(--danger)}
+.package-description{color:var(--muted);font-size:12px;margin-top:5px}
+.price{color:var(--gold-light);font-size:18px;font-weight:bold}
+.total{font-family:Georgia,serif;color:var(--gold-light);font-size:34px;margin:5px 0 15px}
+.line-item{display:flex;justify-content:space-between;gap:20px;padding:9px 0;border-bottom:1px solid var(--border)}
+.line-item span:last-child{white-space:nowrap;text-align:right}
+.quote-heading{display:flex;justify-content:space-between;gap:15px;flex-wrap:wrap;border-bottom:1px solid var(--border);padding-bottom:15px;margin-bottom:18px}
+.quote-heading h2{margin-bottom:0}
+#quoteResult{display:none}
+.hidden{display:none!important}
+.history-item{display:flex;justify-content:space-between;align-items:center;gap:15px;padding:14px 0;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.history-item:last-child{border-bottom:0}
+.history-info{flex:1;min-width:180px}
+.history-info strong{color:var(--gold-light)}
+.history-actions{display:flex;gap:8px;flex-wrap:wrap}
+.history-actions button{padding:8px 12px}
+footer{text-align:center;padding:20px;color:#77786f;font-size:11px}
+@media(max-width:650px){.grid{grid-template-columns:1fr}.card{padding:17px}.brand{font-size:25px}}
+@media print{
+  body{background:white!important;color:#222!important;font-family:Arial,sans-serif}
+  header{background:white!important;border-bottom:2px solid #b99a60;padding:15px}
+  header .brand{color:#80612e!important}
+  header .sub{color:#555!important}
+  #setup,#login,#quoteForm,#quoteHistory,.no-print,footer{display:none!important}
+  #dashboard{display:block!important}
+  #dashboard>.card:first-child{display:none!important}
+  #quoteResult{display:block!important;background:white!important;color:#222!important;border:0!important;padding:10px 0!important}
+  #quoteResult *{color:#222!important}
+  #quoteResult .total{color:#80612e!important}
+  #quoteResult .line-item{border-bottom:1px solid #ddd!important}
+  .card{box-shadow:none!important}
+}
+</style>
+</head>
+
+<body>
+<header>
+  <div class="brand">Wandering Spirits</div>
+  <div class="sub">MOBILE BARTENDING BUSINESS MANAGER</div>
+</header>
+
+<main class="container">
+
+<section class="card" id="setup">
+  <h2>Connect Your Workspace</h2>
+  <p>Enter your Supabase project URL and public anon key to connect this app.</p>
+  <div id="setupStatus" class="status">Waiting for Supabase configuration.</div>
+  <div class="field">
+    <label for="supabaseUrl">Supabase Project URL</label>
+    <input id="supabaseUrl" placeholder="https://your-project.supabase.co">
+  </div>
+  <div class="field">
+    <label for="supabaseAnon">Supabase Public Anon Key</label>
+    <input id="supabaseAnon" type="password" placeholder="Paste your public anon key">
+  </div>
+  <div class="actions">
+    <button id="connectButton" type="button">Connect Workspace</button>
+  </div>
+  <p class="small">Use your Supabase public anon/publishable key. Never put your service-role key in this page.</p>
+</section>
+
+<section class="card hidden" id="login">
+  <h2>Workspace Login</h2>
+  <p>Sign in to access your Wandering Spirits business manager.</p>
+  <div id="loginStatus" class="status">Enter your account information.</div>
+  <div class="field">
+    <label for="loginEmail">Email Address</label>
+    <input id="loginEmail" type="email" autocomplete="email">
+  </div>
+  <div class="field">
+    <label for="loginPassword">Password</label>
+    <input id="loginPassword" type="password" autocomplete="current-password">
+  </div>
+  <div class="actions">
+    <button id="signInButton" type="button">Sign In</button>
+    <button id="signUpButton" class="secondary" type="button">Create Account</button>
+  </div>
+</section>
+
+<section id="dashboard" class="hidden">
+  <div class="card">
+    <div class="quote-heading">
+      <div>
+        <h2>Business Dashboard</h2>
+        <div class="small" id="signedInAs"></div>
+      </div>
+      <button class="secondary no-print" id="signOutButton" type="button">Sign Out</button>
+    </div>
+    <p>Create, save, and manage your customer quotes.</p>
+    <div class="status success" id="connectionStatus">Workspace connected.</div>
+  </div>
+
+  <section class="card" id="quoteForm">
+    <h2>Create a Quote</h2>
+
+    <h3>Customer Information</h3>
+    <div class="grid">
+      <div class="field">
+        <label for="customer">Customer Name</label>
+        <input id="customer" placeholder="Customer name">
+      </div>
+      <div class="field">
+        <label for="customerEmail">Customer Email</label>
+        <input id="customerEmail" type="email" placeholder="customer@email.com">
+      </div>
+      <div class="field">
+        <label for="phone">Phone Number</label>
+        <input id="phone" type="tel" placeholder="Phone number">
+      </div>
+      <div class="field">
+        <label for="eventDate">Event Date</label>
+        <input id="eventDate" type="date">
+      </div>
+      <div class="field">
+        <label for="eventLocation">Event Location</label>
+        <input id="eventLocation" placeholder="Venue or event address">
+      </div>
+      <div class="field">
+        <label for="guests">Number of Guests</label>
+        <input id="guests" type="number" min="1" value="100">
+      </div>
+    </div>
+
+    <h3>Service Details</h3>
+    <div class="grid">
+      <div class="field">
+        <label for="package">Select Package</label>
+        <select id="package">
+          <option value="bartender">Just the Bartender</option>
+          <option value="mixers">Bartender + Mixers</option>
+          <option value="alcohol">Just Add Alcohol</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="hours">Service Hours</label>
+        <input id="hours" type="number" min="1" value="4">
+      </div>
+    </div>
+
+    <div id="packageInfo" class="status"></div>
+
+    <h3>Additional Charges and Adjustments</h3>
+    <div class="grid">
+      <div class="field">
+        <label for="extras">Additional Charges ($)</label>
+        <input id="extras" type="number" min="0" step="0.01" value="0">
+        <div class="small">Enter any agreed additional charge.</div>
+      </div>
+      <div class="field">
+        <label for="discount">Discount ($)</label>
+        <input id="discount" type="number" min="0" step="0.01" value="0">
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="extrasNote">Additional Charge Description</label>
+      <input id="extrasNote" placeholder="Describe any additional charges">
+    </div>
+    <div class="field">
+      <label for="notes">Quote Notes</label>
+      <textarea id="notes" placeholder="Special requests, event details, or other notes"></textarea>
+    </div>
+    <div class="actions">
+      <button id="calculateButton" type="button">Calculate Quote</button>
+      <button id="clearButton" class="secondary" type="button">Clear Form</button>
+    </div>
+  </section>
+
+  <section class="card no-print" id="quoteHistory">
+    <div class="quote-heading">
+      <div>
+        <h2>Quote History</h2>
+        <div class="small">Your saved customer quotes and drafts.</div>
+      </div>
+      <button id="refreshHistoryButton" class="secondary" type="button">Refresh Quotes</button>
+    </div>
+    <div id="historyStatus" class="status">Loading saved quotes...</div>
+    <div id="historyList"></div>
+  </section>
+
+<section class="card no-print" id="bookingsDashboard">
+  <div class="quote-heading">
+    <div>
+      <h2>Bookings Dashboard</h2>
+      <div class="small">Manage accepted events and track payments.</div>
+    </div>
+    <button id="refreshBookingsButton" class="secondary" type="button">
+      Refresh Bookings
+    </button>
+  </div>
+
+  <div id="bookingStatus" class="status">
+    Loading bookings...
+  </div>
+
+  <div id="bookingList"></div>
+</section>
+
+  <section class="card" id="quoteResult">
+    <div class="quote-heading">
+      <div>
+        <h2>Wandering Spirits</h2>
+        <div class="small">MOBILE BARTENDING SERVICE QUOTE</div>
+      </div>
+      <div style="text-align:right">
+        <div class="small">Quote Number</div>
+        <strong id="quoteNumber"></strong>
+        <div class="small" id="quoteCreated"></div>
+        <div class="small" id="quoteSaveStatus"></div>
+      </div>
+    </div>
+
+    <h3>Customer and Event</h3>
+    <div class="grid">
+      <div>
+        <div class="small">Customer</div>
+        <strong id="resultCustomer"></strong>
+        <div id="resultEmail"></div>
+        <div id="resultPhone"></div>
+      </div>
+      <div>
+        <div class="small">Event</div>
+        <strong id="resultDate"></strong>
+        <div id="resultLocation"></div>
+        <div id="resultGuests"></div>
+      </div>
+    </div>
+
+    <h3 style="margin-top:24px">Quote Breakdown</h3>
+    <div id="quoteBreakdown"></div>
+
+    <div style="margin-top:20px">
+      <div class="small">TOTAL QUOTE</div>
+      <div class="total" id="quoteTotal">$0.00</div>
+    </div>
+
+    <div class="small" id="resultPackageNote"></div>
+    <div id="resultNotes" style="margin-top:18px"></div>
+
+    <div class="status" style="margin-top:20px">
+      This quote is based on the selected services and information provided.
+      Alcohol is not included. Any additional services, travel, taxes, or
+      other charges not listed above must be agreed upon separately.
+    </div>
+
+    <div class="actions no-print">
+      <button id="saveQuoteButton" type="button">Save Quote</button>
+      <button id="printButton" class="secondary" type="button">Print / Save as PDF</button>
+      <button id="editButton" class="secondary" type="button">Back to Quote</button>
+    </div>
+  </section>
+</section>
+</main>
+
+<footer>Wandering Spirits | Wichita, Kansas</footer>
+
+<script>
+(() => {
+"use strict";
+
+const $ = id => document.getElementById(id);
+
+let supabaseClient = null;
+let currentQuote = null;
+let savedQuoteId = null;
+
+const STORAGE_URL = "ws_supabase_url";
+const STORAGE_KEY = "ws_supabase_anon";
+
+function showStatus(id,message,type=""){
+  const el=$(id);
+  el.textContent=message;
+  el.className="status"+(type?" "+type:"");
+}
+
+function money(value){
+  return Number(value||0).toLocaleString("en-US",{style:"currency",currency:"USD"});
+}
+
+function safeNumber(id,fallback=0){
+  const value=Number($(id).value);
+  return Number.isFinite(value)?value:fallback;
+}
+
+function showSection(sectionId){
+  ["setup","login","dashboard"].forEach(id=>{
+    $(id).classList.toggle("hidden",id!==sectionId);
+  });
+}
+
+async function apiRequest(path,options={}){
+  if(!supabaseClient) throw new Error("Workspace is not connected.");
+
+  const {data,error}=await supabaseClient.auth.getSession();
+  if(error) throw error;
+  if(!data.session) throw new Error("Your session has expired. Please sign in again.");
+
+  const headers={
+    "Authorization":"Bearer "+data.session.access_token,
+    ...(options.body?{"Content-Type":"application/json"}:{}),
+    ...(options.headers||{})
+  };
+
+  const response=await fetch(path,{...options,headers});
+  const result=await response.json().catch(()=>({}));
+
+  if(!response.ok){
+    throw new Error(result.error||"The server could not complete the request.");
+  }
+  return result;
+}
+
+async function checkServer(){
+  try{
+    const response=await fetch("/api/health");
+    if(!response.ok) throw new Error();
+    const data=await response.json();
+    $("connectionStatus").textContent=data.ok
+      ?"Application server is running. Supabase and Square settings are loaded on the server."
+      :"Application server needs attention.";
+  }catch{
+    $("connectionStatus").textContent="The application server could not be reached.";
+  }
+}
+
+async function connectWorkspace(){
+  const url=$("supabaseUrl").value.trim();
+  const key=$("supabaseAnon").value.trim();
+
+  if(!url||!key){
+    showStatus("setupStatus","Enter both the Supabase URL and public anon key.","error");
+    return;
+  }
+  if(!window.supabase||!window.supabase.createClient){
+    showStatus("setupStatus","Supabase library did not load. Check your internet connection and refresh.","error");
+    return;
+  }
+
+  try{
+    const client=window.supabase.createClient(url,key);
+    const result=await client.auth.getSession();
+    if(result.error) throw result.error;
+
+    localStorage.setItem(STORAGE_URL,url);
+    localStorage.setItem(STORAGE_KEY,key);
+    supabaseClient=client;
+    showStatus("setupStatus","Supabase connection configured.","success");
+    await initializeAuth();
+  }catch(error){
+    showStatus("setupStatus",error.message||"Could not connect to Supabase.","error");
+  }
+}
+
+async function initializeAuth(){
+  if(!supabaseClient){
+    showSection("setup");
+    return;
+  }
+
+  const {data,error}=await supabaseClient.auth.getSession();
+  if(error){
+    showStatus("loginStatus",error.message,"error");
+    showSection("login");
+    return;
+  }
+
+  if(data.session){
+    await showDashboard(data.session.user);
+  }else{
+    showSection("login");
+  }
+
+  supabaseClient.auth.onAuthStateChange((_event,session)=>{
+    if(session){
+      showDashboard(session.user);
+    }else{
+      showSection("login");
+    }
+  });
+}
+
+async function showDashboard(user){
+  $("signedInAs").textContent=user.email||"Signed in";
+  showSection("dashboard");
+  $("quoteResult").style.display="none";
+  await checkServer();
+  await loadQuoteHistory();loadBookings();
+}
+
+async function signIn(){
+  const email=$("loginEmail").value.trim();
+  const password=$("loginPassword").value;
+  if(!email||!password){
+    showStatus("loginStatus","Enter your email and password.","error");
+    return;
+  }
+
+  showStatus("loginStatus","Signing in...");
+  const {data,error}=await supabaseClient.auth.signInWithPassword({email,password});
+  if(error){
+    showStatus("loginStatus",error.message,"error");
+    return;
+  }
+  await showDashboard(data.user);
+}
+
+async function signUp(){
+  const email=$("loginEmail").value.trim();
+  const password=$("loginPassword").value;
+  if(!email||!password){
+    showStatus("loginStatus","Enter an email and password to create an account.","error");
+    return;
+  }
+  if(password.length<6){
+    showStatus("loginStatus","Password must be at least 6 characters.","error");
+    return;
+  }
+
+  showStatus("loginStatus","Creating account...");
+  const {data,error}=await supabaseClient.auth.signUp({email,password});
+  if(error){
+    showStatus("loginStatus",error.message,"error");
+    return;
+  }
+  if(data.session){
+    await showDashboard(data.user);
+  }else{
+    showStatus("loginStatus","Account created. Check your email if confirmation is required, then sign in.","success");
+  }
+}
+
+async function signOut(){
+  if(!supabaseClient)return;
+  const {error}=await supabaseClient.auth.signOut();
+  if(error){
+    alert(error.message);
+    return;
+  }
+  showSection("login");
+}
+
+function updatePackageInfo(){
+  const selected=$("package").value;
+  const descriptions={
+    bartender:"Starting at $45 per hour, with a 4-hour minimum. Includes one bartender. Events over 75 guests require a second bartender at an additional $30 per hour.",
+    mixers:"Starting at $650 for up to 150 guests and 4 hours. Includes two bartenders, mixers, basic garnishes, and bar tools. Extra guests are $1 each; extra hours are $75 per hour.",
+    alcohol:"Starting at $850 for up to 150 guests and 4 hours. Includes two bartenders, mixers, garnishes, cups, napkins, ice, and bar tools. Extra guests are $3 each; extra hours are $75 per hour."
+  };
+  $("packageInfo").textContent=descriptions[selected];
+}
+
+function calculateQuote(){
+  const customer=$("customer").value.trim();
+  const guests=Math.floor(safeNumber("guests",0));
+  const hours=safeNumber("hours",0);
+  const selected=$("package").value;
+
+  if(!customer){
+    alert("Please enter the customer name.");
+    $("customer").focus();
+    return;
+  }
+  if(guests<1||hours<=0){
+    alert("Enter a valid guest count and service duration.");
+    return;
+  }
+
+  let packageName="";
+  let base=0;
+  let lines=[];
+
+  if(selected==="bartender"){
+    packageName="Just the Bartender";
+    const billedHours=Math.max(hours,4);
+    base=billedHours*45;
+    lines.push({label:"Bartending service ("+billedHours+" hours)",amount:base});
+
+    if(guests>75){
+      const second=billedHours*30;
+      lines.push({label:"Second bartender ("+billedHours+" hours)",amount:second});
+    }
+  }
+
+  if(selected==="mixers"){
+    packageName="Bartender + Mixers";
+    base=650;
+    lines.push({label:"Package includes 4 hours and up to 150 guests",amount:base});
+
+    if(guests>150){
+      const extra=(guests-150);
+      lines.push({label:"Additional guests ("+extra+" × $1)",amount:extra});
+    }
+    if(hours>4){
+      const extraHours=(hours-4);
+      lines.push({label:"Additional service hours ("+extraHours+" × $75)",amount:extraHours*75});
+    }
+  }
+
+  if(selected==="alcohol"){
+    packageName="Just Add Alcohol";
+    base=850;
+    lines.push({label:"Package includes 4 hours and up to 150 guests",amount:base});
+
+    if(guests>150){
+      const extra=(guests-150);
+      lines.push({label:"Additional guests ("+extra+" × $3)",amount:extra*3});
+    }
+    if(hours>4){
+      const extraHours=(hours-4);
+      lines.push({label:"Additional service hours ("+extraHours+" × $75)",amount:extraHours*75});
+    }
+  }
+
+  const extras=Math.max(0,safeNumber("extras",0));
+  const discount=Math.max(0,safeNumber("discount",0));
+
+  if(extras>0){
+    lines.push({label:$("extrasNote").value.trim()||"Additional agreed charges",amount:extras});
+  }
+  if(discount>0){
+    lines.push({label:"Discount",amount:-discount});
+  }
+
+  const subtotal=lines.reduce((sum,line)=>sum+line.amount,0);
+  const total=Math.max(0,subtotal);
+  const quoteNumber="WS-"+Date.now().toString().slice(-8);
+  const created=new Date().toLocaleDateString();
+
+  currentQuote={
+    quoteNumber,created,customer,packageName,guests,hours,total,
+    customerEmail:$("customerEmail").value.trim(),
+    phone:$("phone").value.trim(),
+    eventDate:$("eventDate").value,
+    eventLocation:$("eventLocation").value.trim(),
+    notes:$("notes").value.trim(),
+    packageCode:selected
+  };
+
+  savedQuoteId=null;
+  $("quoteSaveStatus").textContent="Not saved yet";
+  $("saveQuoteButton").disabled=false;
+  $("saveQuoteButton").textContent="Save Quote";
+
+  $("quoteNumber").textContent=quoteNumber;
+  $("quoteCreated").textContent="Created "+created;
+  $("resultCustomer").textContent=customer;
+  $("resultEmail").textContent=currentQuote.customerEmail;
+  $("resultPhone").textContent=currentQuote.phone;
+
+  $("resultDate").textContent=currentQuote.eventDate
+    ?new Date(currentQuote.eventDate+"T12:00:00").toLocaleDateString()
+    :"Date to be confirmed";
+
+  $("resultLocation").textContent=currentQuote.eventLocation||"Location to be confirmed";
+  $("resultGuests").textContent=guests+" guests";
+  $("resultPackageNote").textContent=packageName+" | "+hours+" requested service hours";
+
+  $("quoteBreakdown").innerHTML="";
+  lines.forEach(line=>{
+    const row=document.createElement("div");
+    row.className="line-item";
+    const label=document.createElement("span");
+    label.textContent=line.label;
+    const amount=document.createElement("span");
+    amount.textContent=money(line.amount);
+    row.append(label,amount);
+    $("quoteBreakdown").appendChild(row);
+  });
+
+  const totalRow=document.createElement("div");
+  totalRow.className="line-item";
+  totalRow.style.fontWeight="bold";
+  const totalLabel=document.createElement("span");
+  totalLabel.textContent="Total";
+  const totalAmount=document.createElement("span");
+  totalAmount.textContent=money(total);
+  totalRow.append(totalLabel,totalAmount);
+  $("quoteBreakdown").appendChild(totalRow);
+
+  $("quoteTotal").textContent=money(total);
+  $("resultNotes").innerHTML="";
+
+  if(currentQuote.notes){
+    const heading=document.createElement("h3");
+    heading.textContent="Additional Notes";
+    const paragraph=document.createElement("p");
+    paragraph.textContent=currentQuote.notes;
+    $("resultNotes").append(heading,paragraph);
+  }
+
+  $("quoteResult").style.display="block";
+  $("quoteResult").scrollIntoView({behavior:"smooth"});
+}
+
+async function saveQuote(){
+  if(!currentQuote){
+    alert("Calculate a quote before saving.");
+    return;
+  }
+  if(savedQuoteId){
+    alert("This quote has already been saved. Calculate a new quote to create another draft.");
+    return;
+  }
+
+  const button=$("saveQuoteButton");
+  button.disabled=true;
+  button.textContent="Saving...";
+
+  try{
+    const payload={
+      quote_number:currentQuote.quoteNumber,
+      customer_name:currentQuote.customer,
+      customer_email:currentQuote.customerEmail,
+      customer_phone:currentQuote.phone,
+      event_date:currentQuote.eventDate||null,
+      event_location:currentQuote.eventLocation,
+      event_type:null,
+      guest_count:currentQuote.guests,
+      package_name:currentQuote.packageName,
+      total_cents:Math.round(currentQuote.total*100),
+      estimated_cost_cents:0,
+      internal_notes:currentQuote.notes,
+      status:"draft"
+    };
+
+    const saved=await apiRequest("/api/quotes",{
+      method:"POST",
+      body:JSON.stringify(payload)
+    });
+
+    savedQuoteId=saved.id;
+    $("quoteSaveStatus").textContent="Saved as Draft";
+    button.textContent="Quote Saved";
+    showStatus("historyStatus","Quote "+saved.quote_number+" saved successfully.","success");
+    await loadQuoteHistory();
+  }catch(error){
+    button.disabled=false;
+    button.textContent="Save Quote";
+    showStatus("historyStatus","Could not save quote: "+error.message,"error");
+    alert("Could not save quote: "+error.message);
+  }
+}
+
+
+async function loadQuoteHistory(){
+  const list=$("historyList");
+  list.innerHTML="";
+  showStatus("historyStatus","Loading saved quotes...");
+
+  try{
+    const quotes=await apiRequest("/api/quotes");
+
+    if(!Array.isArray(quotes)||quotes.length===0){
+      showStatus("historyStatus","No saved quotes yet. Create a quote and select Save Quote.");
+      return;
+    }
+
+    showStatus("historyStatus",quotes.length+" saved quote(s) found.","success");
+
+    quotes.forEach(quote=>{
+      const item=document.createElement("div");
+      item.className="history-item";
+
+      const info=document.createElement("div");
+      info.className="history-info";
+
+      const name=document.createElement("strong");
+      name.textContent=quote.customer_name||"Unnamed customer";
+
+      const details=document.createElement("div");
+      details.className="small";
+      details.textContent=
+        (quote.quote_number||"Quote")+" • "+
+        (quote.package_name||"Package")+" • "+
+        money(Number(quote.total_cents||0)/100);
+
+      const status=document.createElement("div");
+      status.className="small";
+      status.textContent="Status: "+(quote.status||"draft");
+
+      info.append(name,details,status);
+
+      const actions=document.createElement("div");
+      actions.className="history-actions";
+
+      const openButton=document.createElement("button");
+      openButton.type="button";
+      openButton.className="secondary";
+      openButton.textContent="Open";
+      openButton.addEventListener("click",()=>openSavedQuote(quote));
+
+      actions.appendChild(openButton);
+
+      if(!["accepted","booked"].includes(String(quote.status||"").toLowerCase())){
+        const acceptButton=document.createElement("button");
+        acceptButton.type="button";
+        acceptButton.textContent="Accept & Create Booking";
+
+        acceptButton.addEventListener("click",async()=>{
+          const confirmed=confirm(
+            "Accept this quote and immediately create a booking for "+
+            (quote.customer_name||"this customer")+"?"
+          );
+
+          if(!confirmed)return;
+
+          acceptButton.disabled=true;
+          acceptButton.textContent="Creating booking...";
+
+          try{
+            const booking=await apiRequest(
+              "/api/bookings/from-quote/"+encodeURIComponent(quote.id),
+              {
+                method:"POST",
+                headers:{"Content-Type":"application/json"},
+                body:JSON.stringify({})
+              }
+            );
+
+            alert("Booking created successfully! Booking ID: "+booking.id);
+            await loadQuoteHistory();
+
+          }catch(error){
+            alert("Could not create booking: "+error.message);
+            acceptButton.disabled=false;
+            acceptButton.textContent="Accept & Create Booking";
+          }
+        });
+
+        actions.appendChild(acceptButton);
+      }
+
+      item.append(info,actions);
+      list.appendChild(item);
+    });
+
+  }catch(error){
+    showStatus("historyStatus","Could not load saved quotes: "+error.message,"error");
+  }
+}
+
+
+async function loadBookings(){
+  const list=$("bookingList");
+  list.innerHTML="";
+  showStatus("bookingStatus","Loading bookings...");
+
+  try{
+    const bookings=await apiRequest("/api/bookings");
+
+    if(!Array.isArray(bookings)||bookings.length===0){
+      showStatus("bookingStatus","No bookings yet. Accept a quote to create your first booking.");
+      return;
+    }
+
+    showStatus("bookingStatus",bookings.length+" booking(s) found.","success");
+
+    bookings.forEach(booking=>{
+      const card=document.createElement("div");
+      card.className="history-item";
+
+      const info=document.createElement("div");
+      info.className="history-info";
+
+      const name=document.createElement("strong");
+      name.textContent=booking.customer_name||"Unnamed customer";
+
+      const details=document.createElement("div");
+      details.className="small";
+      details.textContent=
+        (booking.event_date||"Date not set")+" • "+
+        (booking.event_location||"Location not set");
+
+      const packageInfo=document.createElement("div");
+      packageInfo.className="small";
+      packageInfo.textContent=
+        (booking.package_name||"Package")+" • "+
+        (booking.guest_count||0)+" guests";
+
+      const total=Number(booking.total_cents||0);
+      const deposit=Number(booking.deposit_due_cents||0);
+      const paid=Number(booking.amount_paid_cents||0);
+      const balance=Math.max(0,total-paid);
+      const depositRemaining=Math.max(0,deposit-paid);
+
+      const financial=document.createElement("div");
+      financial.className="small";
+      financial.textContent=
+        "Total: "+money(total/100)+
+        " | Deposit due: "+money(deposit/100)+
+        " | Paid: "+money(paid/100)+
+        " | Balance: "+money(balance/100);
+
+      const status=document.createElement("div");
+      status.className="small";
+      status.textContent="Status: "+(booking.status||"booked");
+
+      info.append(name,details,packageInfo,financial,status);
+      card.appendChild(info);
+
+      const actions=document.createElement("div");
+      actions.className="history-actions";
+
+      async function generatePaymentLink(amount,purpose,button){
+        if(amount<=0)return;
+
+        button.disabled=true;
+        button.textContent="Creating link...";
+
+        try{
+          const result=await apiRequest("/api/square/payment-link",{
+            method:"POST",
+            headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({
+              booking_id:booking.id,
+              amount_cents:amount,
+              purpose:purpose
+            })
+          });
+
+          if(!result.checkout_url){
+            throw new Error("Square did not return a checkout URL.");
+          }
+
+          const link=document.createElement("a");
+          link.href=result.checkout_url;
+          link.target="_blank";
+          link.rel="noopener noreferrer";
+          link.textContent="Open Square Checkout";
+          link.className="secondary";
+          link.style.display="inline-block";
+          link.style.padding="10px 14px";
+          link.style.borderRadius="6px";
+          link.style.marginTop="8px";
+
+          const linkContainer=document.createElement("div");
+          linkContainer.appendChild(link);
+          card.appendChild(linkContainer);
+
+          button.textContent="Link Created";
+        }catch(error){
+          alert("Could not create Square payment link: "+error.message);
+          button.disabled=false;
+          button.textContent=purpose==="Deposit"?"Pay Deposit":"Pay Remaining Balance";
+        }
+      }
+
+      if(depositRemaining>0){
+        const depositButton=document.createElement("button");
+        depositButton.type="button";
+        depositButton.textContent="Pay Deposit ("+money(depositRemaining/100)+")";
+        depositButton.addEventListener("click",()=>{
+          generatePaymentLink(depositRemaining,"Deposit",depositButton);
+        });
+        actions.appendChild(depositButton);
+      }
+
+      if(balance>0){
+        const balanceButton=document.createElement("button");
+        balanceButton.type="button";
+        balanceButton.className="secondary";
+        balanceButton.textContent="Pay Remaining Balance ("+money(balance/100)+")";
+        balanceButton.addEventListener("click",()=>{
+          generatePaymentLink(balance,"Remaining Balance",balanceButton);
+        });
+        actions.appendChild(balanceButton);
+      }
+
+      if(actions.children.length){
+        card.appendChild(actions);
+      }
+
+      list.appendChild(card);
+    });
+
+  }catch(error){
+    showStatus("bookingStatus","Could not load bookings: "+error.message,"error");
+  }
+}
+
+function openSavedQuote(quote){
+  $("customer").value=quote.customer_name||"";
+  $("customerEmail").value=quote.customer_email||"";
+  $("phone").value=quote.customer_phone||"";
+  $("eventDate").value=quote.event_date||"";
+  $("eventLocation").value=quote.event_location||"";
+  $("guests").value=quote.guest_count||1;
+  $("hours").value=4;
+  $("extras").value=0;
+  $("discount").value=0;
+  $("extrasNote").value="";
+  $("notes").value=quote.internal_notes||"";
+
+  const packageMap={
+    "Just the Bartender":"bartender",
+    "Bartender + Mixers":"mixers",
+    "Just Add Alcohol":"alcohol"
+  };
+  $("package").value=packageMap[quote.package_name]||"bartender";
+  updatePackageInfo();
+
+  calculateQuote();
+
+  currentQuote.quoteNumber=quote.quote_number||currentQuote.quoteNumber;
+  currentQuote.created=quote.created_at
+    ?new Date(quote.created_at).toLocaleDateString()
+    :currentQuote.created;
+
+  $("quoteNumber").textContent=currentQuote.quoteNumber;
+  $("quoteCreated").textContent="Saved quote";
+  $("quoteSaveStatus").textContent="Saved Draft";
+  $("quoteTotal").textContent=money(Number(quote.total_cents||0)/100);
+
+  savedQuoteId=quote.id;
+  $("saveQuoteButton").textContent="Quote Saved";
+  $("saveQuoteButton").disabled=true;
+
+  $("quoteResult").scrollIntoView({behavior:"smooth"});
+}
+
+function clearForm(){
+  ["customer","customerEmail","phone","eventDate","eventLocation","extrasNote","notes"]
+    .forEach(id=>$(id).value="");
+
+  $("guests").value=100;
+  $("hours").value=4;
+  $("extras").value=0;
+  $("discount").value=0;
+  $("package").value="bartender";
+
+  currentQuote=null;
+  savedQuoteId=null;
+  $("quoteResult").style.display="none";
+  $("saveQuoteButton").disabled=false;
+  $("saveQuoteButton").textContent="Save Quote";
+  updatePackageInfo();
+}
+
+$("connectButton").addEventListener("click",connectWorkspace);
+$("signInButton").addEventListener("click",signIn);
+$("signUpButton").addEventListener("click",signUp);
+$("signOutButton").addEventListener("click",signOut);
+$("calculateButton").addEventListener("click",calculateQuote);
+$("clearButton").addEventListener("click",clearForm);
+$("package").addEventListener("change",updatePackageInfo);
+$("saveQuoteButton").addEventListener("click",saveQuote);
+$("refreshHistoryButton").addEventListener("click",loadQuoteHistory);
+$("refreshBookingsButton").addEventListener("click",loadBookings);
+$("printButton").addEventListener("click",()=>window.print());
+
+$("editButton").addEventListener("click",()=>{
+  $("quoteResult").style.display="none";
+  $("quoteForm").scrollIntoView({behavior:"smooth"});
+});
+
+async function startApp(){
+  updatePackageInfo();
+
+  const savedUrl=localStorage.getItem(STORAGE_URL);
+  const savedKey=localStorage.getItem(STORAGE_KEY);
+
+  if(savedUrl&&savedKey&&window.supabase){
+    $("supabaseUrl").value=savedUrl;
+    $("supabaseAnon").value=savedKey;
+
+    try{
+      supabaseClient=window.supabase.createClient(savedUrl,savedKey);
+      await initializeAuth();
+      return;
+    }catch(error){
+      showStatus("setupStatus","Could not initialize Supabase. Check your project settings.","error");
+    }
+  }
+  showSection("setup");
+}
+
+startApp();
+})();
+</script>
+</body>
+</html>
