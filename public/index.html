@@ -207,7 +207,46 @@ footer{text-align:center;padding:20px;color:#77786f;font-size:11px}
     </div>
   </section>
 
-  <section class="card no-print" id="quoteHistory">
+  
+<section class="card no-print" id="outlookPanel">
+  <div class="quote-heading">
+    <div>
+      <h2>Microsoft Outlook</h2>
+      <div class="small">Connect your Microsoft 365 Business email to send customer quotes and booking updates.</div>
+    </div>
+  </div>
+
+  <div id="outlookStatus" class="status">
+    Checking Outlook connection...
+  </div>
+
+  <div class="actions">
+    <button id="connectOutlookButton" type="button">
+      Connect Microsoft 365
+    </button>
+    <button id="refreshOutlookButton" class="secondary" type="button">
+      Check Connection
+    </button>
+  </div>
+</section>
+
+<section class="card no-print" id="outlookTestEmail">
+  <h3>Test Email</h3>
+  <p class="small">Send a test message through your connected Microsoft 365 account.</p>
+
+  <div class="field">
+    <label for="testEmailTo">Send Test Email To</label>
+    <input id="testEmailTo" type="email" placeholder="Your email address">
+  </div>
+
+  <div class="actions">
+    <button id="sendTestEmailButton" type="button">Send Test Email</button>
+  </div>
+
+  <div id="testEmailStatus" class="status"></div>
+</section>
+
+<section class="card no-print" id="quoteHistory">
     <div class="quote-heading">
       <div>
         <h2>Quote History</h2>
@@ -351,6 +390,74 @@ async function apiRequest(path,options={}){
   return result;
 }
 
+async function sendTestEmail(){
+  const status=$("testEmailStatus");
+  const to=$("testEmailTo").value.trim();
+
+  if(!to){
+    status.textContent="Enter your email address first.";
+    status.className="status";
+    return;
+  }
+
+  try{
+    status.textContent="Sending test email...";
+    status.className="status";
+
+    const result=await apiRequest("/api/microsoft/send-test",{
+      method:"POST",
+      body:JSON.stringify({
+        to,
+        subject:"Wandering Spirits - Test Email",
+        body:"Success! Your Wandering Spirits Business Manager is connected to Microsoft 365 and can send emails."
+      })
+    });
+
+    status.textContent=result.message;
+    status.className="status success";
+  }catch(error){
+    status.textContent=error.message;
+    status.className="status error";
+  }
+}
+
+async function checkOutlookStatus(){
+  const status=$("outlookStatus");
+
+  try{
+    const result=await apiRequest("/api/microsoft/status");
+
+    if(result.connected){
+      status.textContent="Connected to Microsoft 365: "+result.email;
+      status.className="status success";
+      $("connectOutlookButton").textContent="Reconnect Microsoft 365";
+    }else{
+      status.textContent="Outlook is not connected yet. Connect your Microsoft 365 account to continue.";
+      status.className="status";
+      $("connectOutlookButton").textContent="Connect Microsoft 365";
+    }
+  }catch(error){
+    status.textContent=error.message;
+    status.className="status";
+  }
+}
+
+async function connectOutlook(){
+  const status=$("outlookStatus");
+
+  try{
+    status.textContent="Connecting to Microsoft 365...";
+    const result=await apiRequest("/api/microsoft/connect",{method:"POST"});
+
+    if(!result.auth_url) throw new Error("Microsoft authorization link was not returned.");
+
+    window.location.href=result.auth_url;
+  }catch(error){
+    status.textContent=error.message;
+    status.className="status";
+  }
+}
+
 async function checkServer(){
   try{
     const response=await fetch("/api/health");
@@ -420,13 +527,17 @@ async function initializeAuth(){
   });
 }
 
+
 async function showDashboard(user){
   $("signedInAs").textContent=user.email||"Signed in";
   showSection("dashboard");
   $("quoteResult").style.display="none";
   await checkServer();
-  await loadQuoteHistory();loadBookings();
+  await checkOutlookStatus();
+  await loadQuoteHistory();
+  loadBookings();
 }
+
 
 async function signIn(){
   const email=$("loginEmail").value.trim();
@@ -732,6 +843,44 @@ async function loadQuoteHistory(){
 
       actions.appendChild(openButton);
 
+const emailButton = document.createElement("button");
+emailButton.type = "button";
+emailButton.className = "secondary";
+emailButton.textContent = "Email Quote";
+emailButton.disabled = !quote.customer_email;
+emailButton.title = quote.customer_email
+  ? "Email this quote to the customer"
+  : "No customer email saved";
+
+emailButton.addEventListener("click", async () => {
+  if (!confirm(
+    "Email this quote to " + quote.customer_email + "?"
+  )) return;
+
+  emailButton.disabled = true;
+  emailButton.textContent = "Sending...";
+
+  try {
+    const result = await apiRequest(
+      "/api/quotes/" + encodeURIComponent(quote.id) + "/email",
+      {
+        method: "POST",
+        body: JSON.stringify({})
+      }
+    );
+
+    alert(result.message);
+    emailButton.textContent = "Email Sent";
+
+  } catch (error) {
+    alert("Could not email quote: " + error.message);
+    emailButton.disabled = false;
+    emailButton.textContent = "Email Quote";
+  }
+});
+
+actions.appendChild(emailButton);
+
       if(!["accepted","booked"].includes(String(quote.status||"").toLowerCase())){
         const acceptButton=document.createElement("button");
         acceptButton.type="button";
@@ -987,6 +1136,9 @@ $("package").addEventListener("change",updatePackageInfo);
 $("saveQuoteButton").addEventListener("click",saveQuote);
 $("refreshHistoryButton").addEventListener("click",loadQuoteHistory);
 $("refreshBookingsButton").addEventListener("click",loadBookings);
+$("connectOutlookButton").addEventListener("click",connectOutlook);
+$("refreshOutlookButton").addEventListener("click",checkOutlookStatus);
+$("sendTestEmailButton").addEventListener("click",sendTestEmail);
 $("printButton").addEventListener("click",()=>window.print());
 
 $("editButton").addEventListener("click",()=>{

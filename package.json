@@ -3,11 +3,15 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "scripts": {"start": "node server.js", "dev": "node --watch server.js"},
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
   "dependencies": {
+    "@azure/msal-node": "^7.2.3",
     "@supabase/supabase-js": "^2.57.0",
+    "dotenv": "^16.6.1",
     "express": "^5.1.0",
-    "helmet": "^8.1.0",
-    "dotenv": "^16.6.1"
+    "helmet": "^8.1.0"
   }
 }

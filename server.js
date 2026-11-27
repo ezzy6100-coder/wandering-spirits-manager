@@ -3,7 +3,7 @@ import express from "express";
 import helmet from "helmet";
 import crypto from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-
+import { ConfidentialClientApplication } from "@azure/msal-node";
 const app = express();
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.static("public"));
@@ -24,6 +24,99 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY || "missing",
   { auth: { persistSession: false, autoRefreshToken: false } }
 );
+
+function getMicrosoftEncryptionKey() {
+  const key = Buffer.from(process.env.MS_TOKEN_ENCRYPTION_KEY || "", "base64");
+  if (key.length !== 32) {
+    throw new Error("Microsoft token encryption key must be 32 bytes.");
+  }
+  return key;
+}
+
+function encryptMicrosoftCache(value) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv(
+    "aes-256-gcm",
+    getMicrosoftEncryptionKey(),
+    iv
+  );
+
+  const encrypted = Buffer.concat([
+    cipher.update(value, "utf8"),
+    cipher.final()
+  ]);
+
+  return JSON.stringify({
+    iv: iv.toString("base64"),
+    tag: cipher.getAuthTag().toString("base64"),
+    data: encrypted.toString("base64")
+  });
+}
+
+function decryptMicrosoftCache(value) {
+  const saved = JSON.parse(value);
+  const decipher = crypto.createDecipheriv(
+    "aes-256-gcm",
+    getMicrosoftEncryptionKey(),
+    Buffer.from(saved.iv, "base64")
+  );
+
+  decipher.setAuthTag(Buffer.from(saved.tag, "base64"));
+
+  return Buffer.concat([
+    decipher.update(Buffer.from(saved.data, "base64")),
+    decipher.final()
+  ]).toString("utf8");
+}
+
+function createMicrosoftClient(ownerUserId) {
+  const cachePlugin = {
+    beforeCacheAccess: async (context) => {
+      const { data, error } = await supabase
+        .from("microsoft_connections")
+        .select("encrypted_token_cache")
+        .eq("owner_user_id", ownerUserId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (data?.encrypted_token_cache) {
+        context.tokenCache.deserialize(
+          decryptMicrosoftCache(data.encrypted_token_cache)
+        );
+      }
+    },
+
+    afterCacheAccess: async (context) => {
+      if (!context.cacheHasChanged) return;
+
+      const encrypted = encryptMicrosoftCache(
+        context.tokenCache.serialize()
+      );
+
+      const { error } = await supabase
+        .from("microsoft_connections")
+        .upsert({
+          owner_user_id: ownerUserId,
+          encrypted_token_cache: encrypted,
+          updated_at: new Date().toISOString()
+        }, {
+          onConflict: "owner_user_id"
+        });
+
+      if (error) throw error;
+    }
+  };
+
+  return new ConfidentialClientApplication({
+    auth: {
+      clientId: process.env.MS_CLIENT_ID,
+      authority: `https://login.microsoftonline.com/${process.env.MS_TENANT_ID}`,
+      clientSecret: process.env.MS_CLIENT_SECRET
+    },
+    cache: { cachePlugin }
+  });
+}
 
 const squareBase = process.env.SQUARE_ENVIRONMENT === "production"
   ? "https://connect.squareup.com"
@@ -108,6 +201,155 @@ app.post("/api/quotes", requireUser, async (req, res) => {
 });
 
 
+app.post("/api/quotes/:quoteId/email", requireUser, async (req, res) => {
+  try {
+    // Retrieve the saved quote belonging to the signed-in user.
+    const { data: quote, error: quoteError } = await supabase
+      .from("quotes")
+      .select("*")
+      .eq("id", req.params.quoteId)
+      .eq("created_by", req.user.id)
+      .maybeSingle();
+
+    if (quoteError) throw quoteError;
+
+    if (!quote) {
+      return res.status(404).json({ error: "Quote not found." });
+    }
+
+    if (
+      typeof quote.customer_email !== "string" ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(quote.customer_email.trim())
+    ) {
+      return res.status(400).json({
+        error: "This quote does not have a valid customer email address."
+      });
+    }
+
+    // Verify Microsoft 365 is connected.
+    const { data: connection, error: connectionError } = await supabase
+      .from("microsoft_connections")
+      .select("microsoft_email, encrypted_token_cache")
+      .eq("owner_user_id", req.user.id)
+      .maybeSingle();
+
+    if (connectionError) throw connectionError;
+
+    if (!connection?.encrypted_token_cache || !connection.microsoft_email) {
+      return res.status(401).json({
+        error: "Microsoft 365 is not connected. Please reconnect."
+      });
+    }
+
+    const client = createMicrosoftClient(req.user.id);
+    const accounts = await client.getTokenCache().getAllAccounts();
+
+    if (!accounts.length) {
+      return res.status(401).json({
+        error: "Microsoft authorization was not found. Please reconnect."
+      });
+    }
+
+    const tokenResult = await client.acquireTokenSilent({
+      account: accounts[0],
+      scopes: ["Mail.Send"]
+    });
+
+    // Calculate the standard 20% booking deposit.
+    const totalCents = Number(quote.total_cents || 0);
+    const depositCents = Math.round(totalCents * 0.20);
+    const balanceCents = totalCents - depositCents;
+
+    const money = cents =>
+      (Number(cents) / 100).toLocaleString("en-US", {
+        style: "currency",
+        currency: "USD"
+      });
+
+    const eventDate = quote.event_date
+      ? new Date(quote.event_date + "T12:00:00").toLocaleDateString("en-US")
+      : "To be determined";
+
+    const message = [
+      `Hello ${quote.customer_name},`,
+      "",
+      "Thank you for considering Wandering Spirits for your upcoming event!",
+      "",
+      "Here is your bartending service quote:",
+      "",
+      `Quote Number: ${quote.quote_number || "N/A"}`,
+      `Event Date: ${eventDate}`,
+      `Event Location: ${quote.event_location || "To be determined"}`,
+      `Event Type: ${quote.event_type || "Not specified"}`,
+      `Guest Count: ${quote.guest_count || "Not specified"}`,
+      `Package: ${quote.package_name || "Custom package"}`,
+      "",
+      `Total Quote: ${money(totalCents)}`,
+      `Booking Deposit (20%): ${money(depositCents)}`,
+      `Remaining Balance: ${money(balanceCents)}`,
+      "",
+      "A 20% deposit is required to secure your event date. The remaining balance is due according to your booking agreement.",
+      "",
+      "Please reply to this email if you have any questions or would like to move forward with your booking.",
+      "",
+      "We look forward to helping make your event memorable!",
+      "",
+      "Wandering Spirits",
+      "Mobile Bartending Services",
+      "www.wanderingspirits.shop"
+    ].join("\n");
+
+    const graphResponse = await fetch(
+      "https://graph.microsoft.com/v1.0/me/sendMail",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokenResult.accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          message: {
+            subject: `Your Wandering Spirits Quote - ${quote.quote_number || "Event Quote"}`,
+            body: {
+              contentType: "Text",
+              content: message
+            },
+            toRecipients: [
+              {
+                emailAddress: {
+                  address: quote.customer_email.trim()
+                }
+              }
+            ]
+          },
+          saveToSentItems: true
+        })
+      }
+    );
+
+    if (!graphResponse.ok) {
+      const details = await graphResponse.text();
+      console.error("Quote email error:", details);
+
+      return res.status(502).json({
+        error: "Microsoft could not send the quote email."
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `Quote emailed successfully to ${quote.customer_email}.`
+    });
+
+  } catch (e) {
+    console.error("Email quote error:", e.message);
+
+    res.status(500).json({
+      error: "Could not email this quote. Check your Microsoft 365 connection."
+    });
+  }
+});
+
 app.post("/api/bookings/from-quote/:quoteId", requireUser, async (req, res) => {
   const { data: quote, error: qe } = await supabase
     .from("quotes")
@@ -167,7 +409,94 @@ app.post("/api/bookings/from-quote/:quoteId", requireUser, async (req, res) => {
     });
   }
 
-  res.status(201).json(booking);
+  
+  // Send booking confirmation through Microsoft 365.
+  let emailMessage = "Booking created. Confirmation email was not sent.";
+
+  try {
+    if (booking.customer_email) {
+      const client = createMicrosoftClient(req.user.id);
+      const accounts = await client.getTokenCache().getAllAccounts();
+
+      if (accounts.length) {
+        const tokenResult = await client.acquireTokenSilent({
+          account: accounts[0],
+          scopes: ["Mail.Send"]
+        });
+
+        const money = cents =>
+          (Number(cents || 0) / 100).toLocaleString("en-US", {
+            style: "currency",
+            currency: "USD"
+          });
+
+        const eventDate = booking.event_date
+          ? new Date(booking.event_date + "T12:00:00").toLocaleDateString("en-US")
+          : "To be determined";
+
+        const message = [
+          `Hello ${booking.customer_name},`,
+          "",
+          "Your event booking with Wandering Spirits is confirmed!",
+          "",
+          `Event Date: ${eventDate}`,
+          `Event Location: ${booking.event_location || "To be determined"}`,
+          `Package: ${booking.package_name || "Custom package"}`,
+          `Guest Count: ${booking.guest_count || "Not specified"}`,
+          "",
+          `Total Booking: ${money(booking.total_cents)}`,
+          `Deposit Due: ${money(booking.deposit_due_cents)}`,
+          `Remaining Balance: ${money(Number(booking.total_cents) - Number(booking.deposit_due_cents))}`,
+          "",
+          "Thank you for choosing Wandering Spirits. We look forward to being part of your event!",
+          "",
+          "Wandering Spirits",
+          "Mobile Bartending Services",
+          "www.wanderingspirits.shop"
+        ].join("\n");
+
+        const response = await fetch(
+          "https://graph.microsoft.com/v1.0/me/sendMail",
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${tokenResult.accessToken}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              message: {
+                subject: "Booking Confirmation - Wandering Spirits",
+                body: {
+                  contentType: "Text",
+                  content: message
+                },
+                toRecipients: [{
+                  emailAddress: {
+                    address: booking.customer_email
+                  }
+                }]
+              },
+              saveToSentItems: true
+            })
+          }
+        );
+
+        if (response.ok) {
+          emailMessage = "Booking confirmation email sent.";
+        } else {
+          console.error("Booking confirmation email failed:", await response.text());
+        }
+      }
+    }
+  } catch (emailError) {
+    console.error("Booking confirmation email error:", emailError.message);
+  }
+
+  res.status(201).json({
+    ...booking,
+    email_message: emailMessage
+  });
+
 });
 
 app.post("/api/square/payment-link", requireUser, async (req, res) => {
@@ -237,6 +566,146 @@ app.post("/api/square/webhook", async (req, res) => {
               amount_paid_cents: paid,
               status: paid >= Number(booking?.total_cents || 0) ? "paid" : "deposit_paid"
             }).eq("id", record.booking_id);
+            // Claim this payment's confirmation email to prevent duplicates.
+            try {
+              const { data: claimed, error: claimError } = await supabase
+                .from("payments")
+                .update({
+                  confirmation_email_sent_at: new Date().toISOString()
+                })
+                .eq("id", record.id)
+                .is("confirmation_email_sent_at", null)
+                .select()
+                .maybeSingle();
+
+              if (claimError) throw claimError;
+
+              if (claimed) {
+                const { data: bookingDetails } = await supabase
+                  .from("bookings")
+                  .select("*")
+                  .eq("id", record.booking_id)
+                  .single();
+
+                const { data: quote } = await supabase
+                  .from("quotes")
+                  .select("created_by")
+                  .eq("id", bookingDetails?.quote_id)
+                  .maybeSingle();
+
+                const ownerId = quote?.created_by;
+
+                if (!ownerId || !bookingDetails?.customer_email) {
+                  throw new Error("Booking owner or customer email not found.");
+                }
+
+                const { data: connection } = await supabase
+                  .from("microsoft_connections")
+                  .select("microsoft_email")
+                  .eq("owner_user_id", ownerId)
+                  .maybeSingle();
+
+                if (!connection?.microsoft_email) {
+                  throw new Error("Microsoft 365 is not connected.");
+                }
+
+                const client = createMicrosoftClient(ownerId);
+                const accounts = await client.getTokenCache().getAllAccounts();
+
+                const account = accounts.find(
+                  a => a.username.toLowerCase() ===
+                    connection.microsoft_email.toLowerCase()
+                );
+
+                if (!account) {
+                  throw new Error("Microsoft account authorization not found.");
+                }
+
+                const tokenResult = await client.acquireTokenSilent({
+                  account,
+                  scopes: ["Mail.Send"]
+                });
+
+                const money = cents =>
+                  (Number(cents || 0) / 100).toLocaleString("en-US", {
+                    style: "currency",
+                    currency: "USD"
+                  });
+
+                const total = Number(bookingDetails.total_cents || 0);
+                const remaining = Math.max(0, total - paid);
+
+                const message = [
+                  `Hello ${bookingDetails.customer_name},`,
+                  "",
+                  "Great news! Wandering Spirits has received your payment.",
+                  "",
+                  `Payment Amount: ${money(record.amount_cents)}`,
+                  `Payment Purpose: ${record.purpose || "Booking payment"}`,
+                  `Total Booking: ${money(total)}`,
+                  `Total Paid: ${money(paid)}`,
+                  `Remaining Balance: ${money(remaining)}`,
+                  "",
+                  `Event Date: ${bookingDetails.event_date || "To be determined"}`,
+                  "",
+                  "Thank you for choosing Wandering Spirits!",
+                  "",
+                  "Wandering Spirits",
+                  "Mobile Bartending Services",
+                  "www.wanderingspirits.shop"
+                ].join("\n");
+
+                const emailResponse = await fetch(
+                  "https://graph.microsoft.com/v1.0/me/sendMail",
+                  {
+                    method: "POST",
+                    headers: {
+                      Authorization: `Bearer ${tokenResult.accessToken}`,
+                      "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                      message: {
+                        subject: "Payment Confirmation - Wandering Spirits",
+                        body: {
+                          contentType: "Text",
+                          content: message
+                        },
+                        toRecipients: [{
+                          emailAddress: {
+                            address: bookingDetails.customer_email
+                          }
+                        }]
+                      },
+                      saveToSentItems: true
+                    })
+                  }
+                );
+
+                if (!emailResponse.ok) {
+                  throw new Error(
+                    "Microsoft email failed: " + await emailResponse.text()
+                  );
+                }
+
+                console.log(
+                  "Payment confirmation email sent for payment:",
+                  record.id
+                );
+              }
+            } catch (emailError) {
+              console.error(
+                "Payment confirmation email error:",
+                emailError.message
+              );
+
+              // Allow a later webhook retry to attempt the email again.
+              await supabase
+                .from("payments")
+                .update({ confirmation_email_sent_at: null })
+                .eq("id", record.id);
+            }
+
+
           }
         }
       }
@@ -245,6 +714,643 @@ app.post("/api/square/webhook", async (req, res) => {
   } catch (e) {
     console.error("Square webhook error:", e);
     res.status(500).send("Webhook processing error.");
+  }
+});
+
+app.post("/api/reminders/run", async (req, res) => {
+  try {
+    const suppliedSecret = req.headers["x-cron-secret"] || "";
+    const expectedSecret = process.env.CRON_SECRET || "";
+
+    if (
+      !expectedSecret ||
+      suppliedSecret.length !== expectedSecret.length ||
+      !crypto.timingSafeEqual(
+        Buffer.from(suppliedSecret),
+        Buffer.from(expectedSecret)
+      )
+    ) {
+      return res.status(401).json({ error: "Unauthorized." });
+    }
+
+    // Find the event date exactly 21 days from today (UTC).
+    const targetDate = new Date();
+    targetDate.setUTCHours(0, 0, 0, 0);
+    targetDate.setUTCDate(targetDate.getUTCDate() + 21);
+
+    const eventDate = targetDate.toISOString().slice(0, 10);
+
+    const { data: bookings, error } = await supabase
+      .from("bookings")
+      .select("*")
+      .eq("event_date", eventDate)
+      .is("balance_reminder_sent_at", null);
+
+    if (error) throw error;
+
+    let sent = 0;
+    let skipped = 0;
+    const errors = [];
+
+    for (const booking of bookings || []) {
+      let claimed = false;
+
+      try {
+        const total = Number(booking.total_cents || 0);
+        const paid = Number(booking.amount_paid_cents || 0);
+        const remaining = Math.max(0, total - paid);
+
+        if (remaining < 1 || !booking.customer_email) {
+          skipped++;
+          continue;
+        }
+
+        // Claim this reminder so overlapping runs cannot send duplicates.
+        const { data: claim, error: claimError } = await supabase
+          .from("bookings")
+          .update({
+            balance_reminder_sent_at: new Date().toISOString()
+          })
+          .eq("id", booking.id)
+          .is("balance_reminder_sent_at", null)
+          .select("id")
+          .maybeSingle();
+
+        if (claimError) throw claimError;
+        if (!claim) {
+          skipped++;
+          continue;
+        }
+
+        claimed = true;
+
+        const { data: quote, error: quoteError } = await supabase
+          .from("quotes")
+          .select("created_by")
+          .eq("id", booking.quote_id)
+          .maybeSingle();
+
+        if (quoteError) throw quoteError;
+        if (!quote?.created_by) {
+          throw new Error("Booking owner not found.");
+        }
+
+        const ownerId = quote.created_by;
+
+        const { data: connection, error: connectionError } = await supabase
+          .from("microsoft_connections")
+          .select("microsoft_email")
+          .eq("owner_user_id", ownerId)
+          .maybeSingle();
+
+        if (connectionError) throw connectionError;
+        if (!connection?.microsoft_email) {
+          throw new Error("Microsoft 365 is not connected.");
+        }
+
+        const client = createMicrosoftClient(ownerId);
+        const accounts = await client.getTokenCache().getAllAccounts();
+
+        const account = accounts.find(
+          a => a.username.toLowerCase() ===
+            connection.microsoft_email.toLowerCase()
+        );
+
+        if (!account) {
+          throw new Error("Microsoft authorization not found.");
+        }
+
+        const tokenResult = await client.acquireTokenSilent({
+          account,
+          scopes: ["Mail.Send"]
+        });
+
+        // Reuse an existing unpaid balance link when possible.
+        const { data: existingPayments, error: paymentsError } = await supabase
+          .from("payments")
+          .select("*")
+          .eq("booking_id", booking.id)
+          .eq("purpose", "Remaining balance")
+          .eq("status", "link_created")
+          .order("created_at", { ascending: false })
+          .limit(1);
+
+        if (paymentsError) throw paymentsError;
+
+        let checkoutUrl = existingPayments?.[0]?.checkout_url;
+
+        if (!checkoutUrl) {
+          const result = await squareRequest(
+            "/v2/online-checkout/payment-links",
+            {
+              idempotency_key: crypto.randomUUID(),
+              quick_pay: {
+                name: `Wandering Spirits - Remaining Balance - ${booking.customer_name}`,
+                price_money: {
+                  amount: remaining,
+                  currency: "USD"
+                },
+                location_id: process.env.SQUARE_LOCATION_ID
+              },
+              checkout_options: {
+                redirect_url: process.env.APP_BASE_URL
+              },
+              payment_note: `Booking ${booking.id}: Remaining balance`
+            }
+          );
+
+          const link = result.payment_link;
+
+          const { error: insertError } = await supabase
+            .from("payments")
+            .insert({
+              booking_id: booking.id,
+              square_payment_link_id: link.id,
+              square_order_id: link.order_id || null,
+              checkout_url: link.url,
+              amount_cents: remaining,
+              purpose: "Remaining balance",
+              status: "link_created"
+            });
+
+          if (insertError) throw insertError;
+
+          checkoutUrl = link.url;
+        }
+
+        const money = cents =>
+          (Number(cents || 0) / 100).toLocaleString("en-US", {
+            style: "currency",
+            currency: "USD"
+          });
+
+        const message = [
+          `Hello ${booking.customer_name},`,
+          "",
+          "This is a friendly reminder from Wandering Spirits that your remaining event balance is due 14 days before your event.",
+          "",
+          `Event Date: ${booking.event_date}`,
+          `Total Booking: ${money(total)}`,
+          `Amount Paid: ${money(paid)}`,
+          `Remaining Balance Due: ${money(remaining)}`,
+          "",
+          "Please use the secure Square checkout link below to pay your remaining balance:",
+          checkoutUrl,
+          "",
+          "Thank you for choosing Wandering Spirits!",
+          "",
+          "Wandering Spirits",
+          "Mobile Bartending Services",
+          "www.wanderingspirits.shop"
+        ].join("\n");
+
+        const emailResponse = await fetch(
+          "https://graph.microsoft.com/v1.0/me/sendMail",
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${tokenResult.accessToken}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              message: {
+                subject: "Your Event Balance Reminder - Wandering Spirits",
+                body: {
+                  contentType: "Text",
+                  content: message
+                },
+                toRecipients: [{
+                  emailAddress: {
+                    address: booking.customer_email
+                  }
+                }]
+              },
+              saveToSentItems: true
+            })
+          }
+        );
+
+        if (!emailResponse.ok) {
+          throw new Error(
+            "Microsoft email failed: " + await emailResponse.text()
+          );
+        }
+
+        sent++;
+        console.log("Balance reminder sent for booking:", booking.id);
+
+      } catch (bookingError) {
+        console.error(
+          "Balance reminder failed for booking:",
+          booking.id,
+          bookingError.message
+        );
+
+        if (claimed) {
+          await supabase
+            .from("bookings")
+            .update({ balance_reminder_sent_at: null })
+            .eq("id", booking.id);
+        }
+
+        errors.push({
+          booking_id: booking.id,
+          error: bookingError.message
+        });
+      }
+    }
+
+    res.json({
+      success: true,
+      event_date_checked: eventDate,
+      reminders_sent: sent,
+      skipped,
+      errors
+    });
+
+  } catch (error) {
+    console.error("Balance reminder job error:", error.message);
+    res.status(500).json({ error: "Balance reminder job failed." });
+  }
+});
+
+app.post("/api/microsoft/email-quote/:quoteId", requireUser, async (req, res) => {
+  try {
+    // Retrieve the saved quote belonging to the signed-in user.
+    const { data: quote, error: quoteError } = await supabase
+      .from("quotes")
+      .select("*")
+      .eq("id", req.params.quoteId)
+      .eq("created_by", req.user.id)
+      .single();
+
+    if (quoteError || !quote) {
+      return res.status(404).json({ error: "Saved quote not found." });
+    }
+
+    if (
+      !quote.customer_email ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(quote.customer_email)
+    ) {
+      return res.status(400).json({
+        error: "This quote does not have a valid customer email address."
+      });
+    }
+
+    // Retrieve the connected Microsoft account.
+    const { data: connection, error: connectionError } = await supabase
+      .from("microsoft_connections")
+      .select("microsoft_email, encrypted_token_cache")
+      .eq("owner_user_id", req.user.id)
+      .maybeSingle();
+
+    if (connectionError) throw connectionError;
+
+    if (!connection?.encrypted_token_cache || !connection.microsoft_email) {
+      return res.status(401).json({
+        error: "Microsoft 365 is not connected. Please reconnect."
+      });
+    }
+
+    const client = createMicrosoftClient(req.user.id);
+    const accounts = await client.getTokenCache().then(cache =>
+      cache.getAllAccounts()
+    );
+
+    const account = accounts.find(
+      a => a.username.toLowerCase() === connection.microsoft_email.toLowerCase()
+    );
+
+    if (!account) {
+      return res.status(401).json({
+        error: "Microsoft authorization was not found. Please reconnect."
+      });
+    }
+
+    const tokenResult = await client.acquireTokenSilent({
+      account,
+      scopes: ["Mail.Send"]
+    });
+
+    // Use the same 20% deposit rule as booking creation.
+    const totalCents = Number(quote.total_cents || 0);
+    const depositCents = Math.round(totalCents * 0.20);
+    const balanceCents = totalCents - depositCents;
+
+    const money = cents =>
+      (cents / 100).toLocaleString("en-US", {
+        style: "currency",
+        currency: "USD"
+      });
+
+    const eventDate = quote.event_date
+      ? new Date(quote.event_date + "T00:00:00").toLocaleDateString("en-US")
+      : "To be determined";
+
+    const subject = `Your Wandering Spirits Quote - ${quote.quote_number}`;
+
+    const message = [
+      `Hello ${quote.customer_name},`,
+      "",
+      "Thank you for considering Wandering Spirits for your event!",
+      "We are pleased to provide your mobile bartending quote.",
+      "",
+      `Quote Number: ${quote.quote_number}`,
+      `Event Date: ${eventDate}`,
+      `Event Location: ${quote.event_location || "To be determined"}`,
+      `Event Type: ${quote.event_type || "Not specified"}`,
+      `Package: ${quote.package_name || "Custom package"}`,
+      `Guest Count: ${quote.guest_count || "To be determined"}`,
+      "",
+      `TOTAL QUOTE: ${money(totalCents)}`,
+      "",
+      "BOOKING PAYMENT DETAILS",
+      `Deposit if accepted (20%): ${money(depositCents)}`,
+      `Remaining balance: ${money(balanceCents)}`,
+      "",
+      "The deposit is due upon acceptance to secure your event date. The remaining balance is due according to your booking agreement.",
+      "",
+      "Please reply to this email with any questions or to move forward with your booking.",
+      "",
+      "Thank you for choosing Wandering Spirits!",
+      "",
+      "Wandering Spirits",
+      "Mobile Bartending Service",
+      "www.wanderingspirits.shop"
+    ].join("\n");
+
+    const graphResponse = await fetch(
+      "https://graph.microsoft.com/v1.0/me/sendMail",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokenResult.accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          message: {
+            subject,
+            body: {
+              contentType: "Text",
+              content: message
+            },
+            toRecipients: [
+              {
+                emailAddress: {
+                  address: quote.customer_email
+                }
+              }
+            ]
+          },
+          saveToSentItems: true
+        })
+      }
+    );
+
+    if (!graphResponse.ok) {
+      const details = await graphResponse.text();
+      console.error("Quote email Graph error:", details);
+
+      return res.status(502).json({
+        error: "Microsoft could not send the quote email."
+      });
+    }
+
+    res.json({
+      success: true,
+      message: `Quote emailed successfully to ${quote.customer_email}.`
+    });
+
+  } catch (e) {
+    console.error("Quote email error:", e.message);
+
+    res.status(500).json({
+      error: "Could not send quote email. Check your Microsoft 365 connection."
+    });
+  }
+});
+
+app.post("/api/microsoft/send-test", requireUser, async (req, res) => {
+  try {
+    const { to, subject, body } = req.body || {};
+
+    if (
+      typeof to !== "string" ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to.trim()) ||
+      typeof subject !== "string" ||
+      !subject.trim() ||
+      typeof body !== "string" ||
+      !body.trim()
+    ) {
+      return res.status(400).json({
+        error: "Enter a valid recipient, subject, and message."
+      });
+    }
+
+    const { data: connection, error } = await supabase
+      .from("microsoft_connections")
+      .select("microsoft_email, encrypted_token_cache")
+      .eq("owner_user_id", req.user.id)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!connection?.encrypted_token_cache || !connection.microsoft_email) {
+      return res.status(401).json({
+        error: "Microsoft 365 is not connected. Please reconnect."
+      });
+    }
+
+    const client = createMicrosoftClient(req.user.id);
+   const accounts = await client.getTokenCache().getAllAccounts();
+
+    if (!accounts.length) {
+      return res.status(401).json({
+        error: "Microsoft authorization was not found. Please reconnect."
+      });
+    }
+
+    const tokenResult = await client.acquireTokenSilent({
+      account: accounts[0],
+      scopes: ["Mail.Send"]
+    });
+
+    const graphResponse = await fetch(
+      "https://graph.microsoft.com/v1.0/me/sendMail",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokenResult.accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          message: {
+            subject: subject.trim(),
+            body: {
+              contentType: "Text",
+              content: body.trim()
+            },
+            toRecipients: [
+              {
+                emailAddress: {
+                  address: to.trim()
+                }
+              }
+            ]
+          },
+          saveToSentItems: true
+        })
+      }
+    );
+
+    if (!graphResponse.ok) {
+      const details = await graphResponse.text();
+      console.error("Microsoft Graph send error:", details);
+      return res.status(502).json({
+        error: "Microsoft could not send the email. Please check the connection."
+      });
+    }
+
+    res.json({ success: true, message: "Test email sent successfully." });
+
+  } catch (e) {
+    console.error("Microsoft email error:", e.message);
+
+    res.status(500).json({
+      error: "Could not send email. You may need to reconnect Microsoft 365."
+    });
+  }
+});
+
+app.get("/api/microsoft/status", requireUser, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("microsoft_connections")
+      .select("microsoft_email")
+      .eq("owner_user_id", req.user.id)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    res.json({
+      connected: Boolean(data?.microsoft_email),
+      email: data?.microsoft_email || null
+    });
+  } catch (e) {
+    res.status(500).json({ error: "Could not check Outlook connection." });
+  }
+});
+
+app.post("/api/microsoft/connect", requireUser, async (req, res) => {
+  try {
+    const required = [
+      "MS_CLIENT_ID",
+      "MS_TENANT_ID",
+      "MS_CLIENT_SECRET",
+      "MS_REDIRECT_URI",
+      "MS_TOKEN_ENCRYPTION_KEY"
+    ];
+
+    if (required.some(key => !process.env[key])) {
+      return res.status(500).json({
+        error: "Microsoft configuration is incomplete."
+      });
+    }
+
+    const state = crypto.randomBytes(32).toString("hex");
+    const stateHash = crypto.createHash("sha256")
+      .update(state)
+      .digest("hex");
+
+    await supabase
+      .from("microsoft_oauth_states")
+      .delete()
+      .lt("expires_at", new Date().toISOString());
+
+    const { error } = await supabase
+      .from("microsoft_oauth_states")
+      .insert({
+        state_hash: stateHash,
+        owner_user_id: req.user.id,
+        expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString()
+      });
+
+    if (error) throw error;
+
+    const client = createMicrosoftClient(req.user.id);
+
+    const authUrl = await client.getAuthCodeUrl({
+      scopes: ["User.Read", "Mail.Send"],
+      redirectUri: process.env.MS_REDIRECT_URI,
+      state,
+      prompt: "select_account"
+    });
+
+    res.json({ auth_url: authUrl });
+  } catch (e) {
+    console.error("Microsoft connection start error:", e.message);
+    res.status(500).json({
+      error: "Could not start Microsoft authorization."
+    });
+  }
+});
+
+app.get("/auth/microsoft/callback", async (req, res) => {
+  try {
+    const { code, state } = req.query;
+
+    if (typeof code !== "string" || typeof state !== "string") {
+      return res.redirect("/?microsoft=error");
+    }
+
+    const stateHash = crypto.createHash("sha256")
+      .update(state)
+      .digest("hex");
+
+    const { data: savedState, error: stateError } = await supabase
+      .from("microsoft_oauth_states")
+      .select("*")
+      .eq("state_hash", stateHash)
+      .gt("expires_at", new Date().toISOString())
+      .maybeSingle();
+
+    if (stateError || !savedState) {
+      return res.redirect("/?microsoft=error");
+    }
+
+    await supabase
+      .from("microsoft_oauth_states")
+      .delete()
+      .eq("state_hash", stateHash);
+
+    const client = createMicrosoftClient(savedState.owner_user_id);
+
+    const result = await client.acquireTokenByCode({
+      code,
+      scopes: ["User.Read", "Mail.Send"],
+      redirectUri: process.env.MS_REDIRECT_URI
+    });
+
+    const microsoftEmail = result.account?.username;
+
+    if (!microsoftEmail) {
+      throw new Error("Microsoft account email was not returned.");
+    }
+
+    const { error } = await supabase
+      .from("microsoft_connections")
+      .update({
+        microsoft_email: microsoftEmail,
+        updated_at: new Date().toISOString()
+      })
+      .eq("owner_user_id", savedState.owner_user_id);
+
+    if (error) throw error;
+
+    res.redirect("/?microsoft=connected");
+  } catch (e) {
+    console.error("Microsoft callback error:", e.message);
+    res.redirect("/?microsoft=error");
   }
 });
 

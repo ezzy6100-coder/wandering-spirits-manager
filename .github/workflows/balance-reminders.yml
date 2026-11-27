@@ -1,0 +1,19 @@
+﻿name: Wandering Spirits Balance Reminders
+on:
+  schedule:
+    - cron: '0 14,15 * * *'
+  workflow_dispatch:
+
+jobs:
+  send-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check upcoming bookings and send reminders
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if test $(TZ=America/Chicago date +%H) -eq 09; then
+            curl --fail --silent --show-error -X POST https://wandering-spirits-manager.onrender.com/api/reminders/run -H "x-cron-secret: ${CRON_SECRET}"
+          else
+            echo Reminder check skipped; not 9 AM Central.
+          fi
