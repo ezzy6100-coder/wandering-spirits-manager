@@ -7,7 +7,14 @@ import { createClient } from "@supabase/supabase-js";
 const app = express();
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.static("public"));
-
+app.use(express.json({
+  limit: "1mb",
+  verify: (req, res, buf) => {
+    if (req.originalUrl === "/api/square/webhook") {
+      req.rawBody = Buffer.from(buf);
+    }
+  }
+}));
 const required = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"];
 for (const key of required) {
   if (!process.env[key]) console.warn(`Missing environment variable: ${key}`);
@@ -200,18 +207,18 @@ app.post("/api/square/payment-link", requireUser, async (req, res) => {
 });
 
 // Square webhooks require the unmodified request body for signature verification.
-app.post("/api/square/webhook", express.raw({ type: "application/json" }), async (req, res) => {
+app.post("/api/square/webhook", async (req, res) => {
   try {
     const signature = req.headers["x-square-hmacsha256-signature"];
     const key = process.env.SQUARE_WEBHOOK_SIGNATURE_KEY;
     const notificationUrl = process.env.SQUARE_WEBHOOK_NOTIFICATION_URL;
     if (!signature || !key || !notificationUrl) return res.status(401).send("Webhook not configured.");
     const hmac = crypto.createHmac("sha256", key)
-      .update(notificationUrl + req.body.toString("utf8"))
+      .update(notificationUrl + req.rawBody.toString("utf8"))
       .digest("base64");
     const a = Buffer.from(signature), b = Buffer.from(hmac);
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).send("Invalid signature.");
-    const event = JSON.parse(req.body.toString("utf8"));
+    const event = JSON.parse(req.rawBody.toString("utf8"));
     if (event.type === "payment.updated" || event.type === "payment.created") {
       const payment = event.data?.object?.payment;
       if (payment?.order_id && payment?.status) {
@@ -239,7 +246,7 @@ app.post("/api/square/webhook", express.raw({ type: "application/json" }), async
     console.error("Square webhook error:", e);
     res.status(500).send("Webhook processing error.");
   }
-});app.use(express.json({ limit: "1mb" }));
+});
 
 app.get('/{*splat}', (_req, res) => res.sendFile(process.cwd() + "/public/index.html"));
 const port = Number(process.env.PORT || 3000);
