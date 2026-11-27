@@ -15,5 +15,5 @@ jobs:
           if test $(TZ=America/Chicago date +%H) -eq 09; then
             curl --fail --silent --show-error -X POST https://wandering-spirits-manager.onrender.com/api/reminders/run -H "x-cron-secret: ${CRON_SECRET}"
           else
-            echo Reminder check skipped; not 9 AM Central.
+            echo "Reminder check skipped - not 9 AM Central."
           fi
