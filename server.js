@@ -166,13 +166,33 @@ app.get("/api/me", requireUser, (req, res) => {
   res.json({ id: req.user.id, email: req.user.email });
 });
 
+
 for (const table of ["customers", "quotes", "bookings", "payments"]) {
-  app.get(`/api/${table}`, requireUser, async (_req, res) => {
-    const { data, error } = await supabase.from(table).select("*").order("created_at", { ascending: false }).limit(500);
-    if (error) return res.status(500).json({ error: error.message });
+  app.get(`/api/${table}`, requireUser, async (req, res) => {
+    let query = supabase
+      .from(table)
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(500);
+
+    if (table === "bookings") {
+      if (req.query.archived === "true") {
+        query = query.not("archived_at", "is", null);
+      } else {
+        query = query.is("archived_at", null);
+      }
+    }
+
+    const { data, error } = await query;
+
+    if (error) {
+      return res.status(500).json({ error: error.message });
+    }
+
     res.json(data);
   });
 }
+
 
 app.post("/api/quotes", requireUser, async (req, res) => {
   const q = req.body || {};
@@ -200,6 +220,125 @@ app.post("/api/quotes", requireUser, async (req, res) => {
   res.status(201).json(data);
 });
 
+app.put("/api/quotes/:quoteId", requireUser, async (req, res) => {
+  try {
+    const q = req.body || {};
+
+    if (!q.customer_name || !Number.isFinite(Number(q.total_cents)) || Number(q.total_cents) < 0) {
+      return res.status(400).json({
+        error: "Customer name and a valid non-negative total are required."
+      });
+    }
+
+    const { data: existing, error: findError } = await supabase
+      .from("quotes")
+      .select("id, status")
+      .eq("id", req.params.quoteId)
+      .eq("created_by", req.user.id)
+      .maybeSingle();
+
+    if (findError) throw findError;
+
+    if (!existing) {
+      return res.status(404).json({ error: "Quote not found." });
+    }
+
+    if (existing.status !== "draft") {
+      return res.status(409).json({
+        error: "Only draft quotes can be edited."
+      });
+    }
+
+    const updates = {
+      customer_name: q.customer_name,
+      customer_email: q.customer_email || null,
+      customer_phone: q.customer_phone || null,
+      event_date: q.event_date || null,
+      event_location: q.event_location || null,
+      event_type: q.event_type || null,
+      guest_count: Number(q.guest_count || 0),
+      package_name: q.package_name || "Custom package",
+      total_cents: Math.round(Number(q.total_cents)),
+      estimated_cost_cents: Math.round(Number(q.estimated_cost_cents || 0)),
+      internal_notes: q.internal_notes || null
+    };
+
+    const { data, error } = await supabase
+      .from("quotes")
+      .update(updates)
+      .eq("id", req.params.quoteId)
+      .eq("created_by", req.user.id)
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    res.json(data);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+app.delete("/api/quotes/:quoteId", requireUser, async (req, res) => {
+  try {
+    const quoteId = req.params.quoteId;
+
+    const { data: quote, error: quoteError } = await supabase
+      .from("quotes")
+      .select("id, status")
+      .eq("id", quoteId)
+      .eq("created_by", req.user.id)
+      .maybeSingle();
+
+    if (quoteError) throw quoteError;
+
+    if (!quote) {
+      return res.status(404).json({ error: "Quote not found." });
+    }
+
+    if (String(quote.status).toLowerCase() !== "draft") {
+      return res.status(409).json({
+        error: "Only draft quotes can be deleted."
+      });
+    }
+
+    const { data: booking, error: bookingError } = await supabase
+      .from("bookings")
+      .select("id")
+      .eq("quote_id", quoteId)
+      .limit(1)
+      .maybeSingle();
+
+    if (bookingError) throw bookingError;
+
+    if (booking) {
+      return res.status(409).json({
+        error: "This quote is connected to a booking and cannot be deleted."
+      });
+    }
+
+    const { data: deleted, error: deleteError } = await supabase
+      .from("quotes")
+      .delete()
+      .eq("id", quoteId)
+      .eq("created_by", req.user.id)
+      .eq("status", "draft")
+      .select("id")
+      .maybeSingle();
+
+    if (deleteError) throw deleteError;
+
+    if (!deleted) {
+      return res.status(409).json({
+        error: "Quote could not be deleted. It may have changed status."
+      });
+    }
+
+    res.json({ success: true, message: "Draft quote deleted." });
+
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
 
 app.post("/api/quotes/:quoteId/email", requireUser, async (req, res) => {
   try {
@@ -497,6 +636,112 @@ app.post("/api/bookings/from-quote/:quoteId", requireUser, async (req, res) => {
     email_message: emailMessage
   });
 
+});
+app.patch("/api/bookings/:bookingId/archive", requireUser, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("bookings")
+      .update({ archived_at: new Date().toISOString() })
+      .eq("id", req.params.bookingId)
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Booking archived.", booking: data });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+app.patch("/api/bookings/:bookingId/restore", requireUser, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("bookings")
+      .update({ archived_at: null })
+      .eq("id", req.params.bookingId)
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    res.json({ success: true, message: "Booking restored.", booking: data });
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+app.put("/api/bookings/:bookingId", requireUser, async (req, res) => {
+  try {
+    const bookingId = req.params.bookingId;
+
+    const allowedFields = [
+      "customer_name",
+      "customer_email",
+      "customer_phone",
+      "event_date",
+      "event_location",
+      "event_type",
+      "guest_count",
+      "package_name",
+      "total_cents"
+    ];
+
+    const updates = {};
+
+    for (const field of allowedFields) {
+      if (Object.prototype.hasOwnProperty.call(req.body || {}, field)) {
+        updates[field] = req.body[field];
+      }
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({ error: "No booking details provided." });
+    }
+
+    if (updates.customer_name !== undefined && !String(updates.customer_name).trim()) {
+      return res.status(400).json({ error: "Customer name is required." });
+    }
+
+    if (updates.guest_count !== undefined &&
+        (!Number.isInteger(Number(updates.guest_count)) || Number(updates.guest_count) < 1)) {
+      return res.status(400).json({ error: "Guest count must be at least 1." });
+    }
+
+    if (updates.total_cents !== undefined &&
+        (!Number.isInteger(Number(updates.total_cents)) || Number(updates.total_cents) < 0)) {
+      return res.status(400).json({ error: "Booking total must be a valid amount." });
+    }
+
+    if (updates.event_date === "") {
+      updates.event_date = null;
+    }
+
+    if (updates.total_cents !== undefined) {
+      updates.total_cents = Number(updates.total_cents);
+    }
+
+    if (updates.guest_count !== undefined) {
+      updates.guest_count = Number(updates.guest_count);
+    }
+
+    const { data: booking, error } = await supabase
+      .from("bookings")
+      .update(updates)
+      .eq("id", bookingId)
+      .select()
+      .single();
+
+    if (error) throw error;
+
+    res.json({
+      success: true,
+      message: "Booking updated successfully.",
+      booking
+    });
+
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
 });
 
 app.post("/api/square/payment-link", requireUser, async (req, res) => {
