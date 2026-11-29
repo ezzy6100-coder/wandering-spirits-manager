@@ -1,4 +1,4 @@
-﻿
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -820,8 +820,8 @@ async function loadQuoteHistory(){
   showStatus("historyStatus","Loading saved quotes...");
 
   try{
-    const quotes=await apiRequest("/api/quotes");
-
+    const allQuotes=await apiRequest("/api/quotes");
+    const quotes=Array.isArray(allQuotes)?allQuotes.filter(quote=>String(quote.status||"").toLowerCase()!=="accepted"):[];
     if(!Array.isArray(quotes)||quotes.length===0){
       showStatus("historyStatus","No saved quotes yet. Create a quote and select Save Quote.");
       return;
