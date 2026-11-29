@@ -1,4 +1,4 @@
-
+﻿
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -274,6 +274,13 @@ footer{text-align:center;padding:20px;color:#77786f;font-size:11px}
   </div>
 
   <div id="bookingList"></div>
+  <div style="margin-top:20px;">
+    <button type="button" id="toggleArchivedBookingsButton" class="secondary">View Archived Bookings</button>
+  </div>
+  <div id="archivedBookingArea" style="display:none; margin-top:16px;">
+    <h3>Archived Bookings</h3>
+    <div id="archivedBookingList"></div>
+  </div>
 </section>
 
   <section class="card" id="quoteResult">
@@ -640,11 +647,11 @@ function calculateQuote(){
 
     if(guests>150){
       const extra=(guests-150);
-      lines.push({label:"Additional guests ("+extra+" × $1)",amount:extra});
+      lines.push({label:"Additional guests ("+extra+" Ã— $1)",amount:extra});
     }
     if(hours>4){
       const extraHours=(hours-4);
-      lines.push({label:"Additional service hours ("+extraHours+" × $75)",amount:extraHours*75});
+      lines.push({label:"Additional service hours ("+extraHours+" Ã— $75)",amount:extraHours*75});
     }
   }
 
@@ -655,11 +662,11 @@ function calculateQuote(){
 
     if(guests>150){
       const extra=(guests-150);
-      lines.push({label:"Additional guests ("+extra+" × $3)",amount:extra*3});
+      lines.push({label:"Additional guests ("+extra+" Ã— $3)",amount:extra*3});
     }
     if(hours>4){
       const extraHours=(hours-4);
-      lines.push({label:"Additional service hours ("+extraHours+" × $75)",amount:extraHours*75});
+      lines.push({label:"Additional service hours ("+extraHours+" Ã— $75)",amount:extraHours*75});
     }
   }
 
@@ -675,7 +682,7 @@ function calculateQuote(){
 
   const subtotal=lines.reduce((sum,line)=>sum+line.amount,0);
   const total=Math.max(0,subtotal);
-  const quoteNumber="WS-"+Date.now().toString().slice(-8);
+  const quoteNumber=editingQuoteId&&editingQuoteNumber?editingQuoteNumber:"WS-"+Date.now().toString().slice(-8);
   const created=new Date().toLocaleDateString();
 
   currentQuote={
@@ -688,10 +695,10 @@ function calculateQuote(){
     packageCode:selected
   };
 
-  savedQuoteId=null;
-  $("quoteSaveStatus").textContent="Not saved yet";
+  savedQuoteId=editingQuoteId||null;
+  $("quoteSaveStatus").textContent=editingQuoteId?"Editing saved draft":"Not saved yet";
   $("saveQuoteButton").disabled=false;
-  $("saveQuoteButton").textContent="Save Quote";
+  $("saveQuoteButton").textContent=editingQuoteId?"Update":"Save Quote";
 
   $("quoteNumber").textContent=quoteNumber;
   $("quoteCreated").textContent="Created "+created;
@@ -744,19 +751,25 @@ function calculateQuote(){
   $("quoteResult").scrollIntoView({behavior:"smooth"});
 }
 
+let editingQuoteId=null;
+let editingQuoteNumber=null;
+
 async function saveQuote(){
+  if(editingQuoteId){
+    calculateQuote();
+  }
   if(!currentQuote){
     alert("Calculate a quote before saving.");
     return;
   }
-  if(savedQuoteId){
+  if(savedQuoteId&&!editingQuoteId){
     alert("This quote has already been saved. Calculate a new quote to create another draft.");
     return;
   }
 
   const button=$("saveQuoteButton");
   button.disabled=true;
-  button.textContent="Saving...";
+  button.textContent=editingQuoteId?"Saving Changes...":"Saving...";
 
   try{
     const payload={
@@ -775,19 +788,26 @@ async function saveQuote(){
       status:"draft"
     };
 
-    const saved=await apiRequest("/api/quotes",{
-      method:"POST",
-      body:JSON.stringify(payload)
-    });
+    const isEditing=Boolean(editingQuoteId);
+    const saved=await apiRequest(
+      isEditing?"/api/quotes/"+encodeURIComponent(editingQuoteId):"/api/quotes",
+      {
+        method:isEditing?"PUT":"POST",
+        body:JSON.stringify(payload)
+      }
+    );
 
-    savedQuoteId=saved.id;
+    savedQuoteId=isEditing?editingQuoteId:saved.id;
+    editingQuoteId=null;
+    editingQuoteNumber=null;
     $("quoteSaveStatus").textContent="Saved as Draft";
     button.textContent="Quote Saved";
-    showStatus("historyStatus","Quote "+saved.quote_number+" saved successfully.","success");
+    button.disabled=true;
+    showStatus("historyStatus",isEditing?"Quote updated successfully.":"Quote "+saved.quote_number+" saved successfully.","success");
     await loadQuoteHistory();
   }catch(error){
     button.disabled=false;
-    button.textContent="Save Quote";
+    button.textContent=editingQuoteId?"Save Changes":"Save Quote";
     showStatus("historyStatus","Could not save quote: "+error.message,"error");
     alert("Could not save quote: "+error.message);
   }
@@ -822,8 +842,8 @@ async function loadQuoteHistory(){
       const details=document.createElement("div");
       details.className="small";
       details.textContent=
-        (quote.quote_number||"Quote")+" • "+
-        (quote.package_name||"Package")+" • "+
+        (quote.quote_number||"Quote")+" â€¢ "+
+        (quote.package_name||"Package")+" â€¢ "+
         money(Number(quote.total_cents||0)/100);
 
       const status=document.createElement("div");
@@ -920,6 +940,41 @@ actions.appendChild(emailButton);
         actions.appendChild(acceptButton);
       }
 
+      if(!["accepted","booked"].includes(String(quote.status||"").toLowerCase())){
+        const editQuoteButton=document.createElement("button");
+        editQuoteButton.type="button";
+        editQuoteButton.className="secondary";
+        editQuoteButton.textContent="Edit Draft";
+        editQuoteButton.addEventListener("click",()=>{
+          openSavedQuote(quote,true);
+          $("saveQuoteButton").disabled=false;
+          $("saveQuoteButton").textContent="Update";
+          $("quoteSaveStatus").textContent="Editing saved draft";
+        });
+        actions.appendChild(editQuoteButton);
+
+        const deleteQuoteButton=document.createElement("button");
+        deleteQuoteButton.type="button";
+        deleteQuoteButton.className="secondary";
+        deleteQuoteButton.textContent="Delete Draft";
+        deleteQuoteButton.addEventListener("click",async()=>{
+          if(!confirm("Permanently delete this draft quote?"))return;
+          deleteQuoteButton.disabled=true;
+          deleteQuoteButton.textContent="Deleting...";
+          try{
+            await apiRequest("/api/quotes/"+encodeURIComponent(quote.id),{method:"DELETE"});
+            if(savedQuoteId===quote.id)clearForm();
+            await loadQuoteHistory();
+            showStatus("historyStatus","Draft quote deleted.","success");
+          }catch(error){
+            alert("Could not delete quote: "+error.message);
+            deleteQuoteButton.disabled=false;
+            deleteQuoteButton.textContent="Delete Draft";
+          }
+        });
+        actions.appendChild(deleteQuoteButton);
+      }
+
       item.append(info,actions);
       list.appendChild(item);
     });
@@ -958,13 +1013,13 @@ async function loadBookings(){
       const details=document.createElement("div");
       details.className="small";
       details.textContent=
-        (booking.event_date||"Date not set")+" • "+
+        (booking.event_date||"Date not set")+" â€¢ "+
         (booking.event_location||"Location not set");
 
       const packageInfo=document.createElement("div");
       packageInfo.className="small";
       packageInfo.textContent=
-        (booking.package_name||"Package")+" • "+
+        (booking.package_name||"Package")+" â€¢ "+
         (booking.guest_count||0)+" guests";
 
       const total=Number(booking.total_cents||0);
@@ -1056,6 +1111,113 @@ async function loadBookings(){
         actions.appendChild(balanceButton);
       }
 
+      const editBookingButton=document.createElement("button");
+      editBookingButton.type="button";
+      editBookingButton.className="secondary";
+      editBookingButton.textContent="Edit Booking";
+      editBookingButton.addEventListener("click",()=>{
+        const existing=card.querySelector(".booking-editor");
+        if(existing){existing.remove();editBookingButton.textContent="Edit Booking";return;}
+
+        const editor=document.createElement("div");
+        editor.className="booking-editor";
+        editor.style.cssText="display:grid;gap:8px;margin-top:14px;padding:14px;border:1px solid #ccc;border-radius:8px;";
+        const fields={};
+        function addField(labelText,key,value,type){
+          const label=document.createElement("label");
+          label.textContent=labelText;
+          const input=document.createElement("input");
+          input.type=type||"text";
+          input.value=value==null?"":String(value);
+          input.style.width="100%";
+          input.style.boxSizing="border-box";
+          label.appendChild(input);
+          editor.appendChild(label);
+          fields[key]=input;
+        }
+        addField("Customer Name","customer_name",booking.customer_name);
+        addField("Customer Email","customer_email",booking.customer_email,"email");
+        addField("Customer Phone","customer_phone",booking.customer_phone,"tel");
+        addField("Event Date","event_date",booking.event_date,"date");
+        addField("Event Location","event_location",booking.event_location);
+        addField("Guest Count","guest_count",booking.guest_count,"number");
+        addField("Package","package_name",booking.package_name);
+        addField("Total ($)","total",Number(booking.total_cents||0)/100,"number");
+        fields.guest_count.min="1";
+        fields.guest_count.step="1";
+        fields.total.min="0";
+        fields.total.step="0.01";
+
+        const editorActions=document.createElement("div");
+        editorActions.className="history-actions";
+        const saveBookingButton=document.createElement("button");
+        saveBookingButton.type="button";
+        saveBookingButton.textContent="Save Booking Changes";
+        const cancelBookingButton=document.createElement("button");
+        cancelBookingButton.type="button";
+        cancelBookingButton.className="secondary";
+        cancelBookingButton.textContent="Cancel";
+        cancelBookingButton.addEventListener("click",()=>{editor.remove();editBookingButton.textContent="Edit Booking";});
+        saveBookingButton.addEventListener("click",async()=>{
+          const guestCount=Number(fields.guest_count.value);
+          const totalValue=Number(fields.total.value);
+          if(!fields.customer_name.value.trim()||!Number.isInteger(guestCount)||guestCount<1||!Number.isFinite(totalValue)||totalValue<0){
+            alert("Enter a customer name, a whole-number guest count above zero, and a valid non-negative total.");
+            return;
+          }
+          saveBookingButton.disabled=true;
+          saveBookingButton.textContent="Saving...";
+          const payload={
+            customer_name:fields.customer_name.value.trim(),
+            customer_email:fields.customer_email.value.trim(),
+            customer_phone:fields.customer_phone.value.trim(),
+            event_date:fields.event_date.value||null,
+            event_location:fields.event_location.value.trim(),
+            guest_count:guestCount,
+            package_name:fields.package_name.value.trim(),
+            total_cents:Math.round(totalValue*100)
+          };
+          try{
+            await apiRequest("/api/bookings/"+encodeURIComponent(booking.id),{
+              method:"PUT",
+              headers:{"Content-Type":"application/json"},
+              body:JSON.stringify(payload)
+            });
+            alert("Booking updated. Payment history and amounts already paid have been preserved.");
+            await loadBookings();
+          }catch(error){
+            alert("Could not update booking: "+error.message);
+            saveBookingButton.disabled=false;
+            saveBookingButton.textContent="Save Booking Changes";
+          }
+        });
+        editorActions.append(saveBookingButton,cancelBookingButton);
+        editor.appendChild(editorActions);
+        card.appendChild(editor);
+        editBookingButton.textContent="Close Editor";
+      });
+      actions.appendChild(editBookingButton);
+
+      const archiveBookingButton=document.createElement("button");
+      archiveBookingButton.type="button";
+      archiveBookingButton.className="secondary";
+      archiveBookingButton.textContent="Archive Booking";
+      archiveBookingButton.addEventListener("click",async()=>{
+        if(!confirm("Archive this booking? It will disappear from the active list, but payment and financial history will be preserved."))return;
+        archiveBookingButton.disabled=true;
+        archiveBookingButton.textContent="Archiving...";
+        try{
+          const result=await apiRequest("/api/bookings/"+encodeURIComponent(booking.id)+"/archive",{method:"PATCH"});
+          alert(result.message||"Booking archived.");
+          await loadBookings();
+        }catch(error){
+          alert("Could not archive booking: "+error.message);
+          archiveBookingButton.disabled=false;
+          archiveBookingButton.textContent="Archive Booking";
+        }
+      });
+      actions.appendChild(archiveBookingButton);
+
       if(actions.children.length){
         card.appendChild(actions);
       }
@@ -1068,7 +1230,81 @@ async function loadBookings(){
   }
 }
 
-function openSavedQuote(quote){
+async function toggleArchivedBookings(){
+  const area=$("archivedBookingArea");
+  const button=$("toggleArchivedBookingsButton");
+  if(area.style.display==="none"){
+    area.style.display="block";
+    button.textContent="Hide Archived Bookings";
+    await loadArchivedBookings();
+  }else{
+    area.style.display="none";
+    button.textContent="View Archived Bookings";
+  }
+}
+
+async function loadArchivedBookings(){
+  const list=$("archivedBookingList");
+  list.innerHTML="Loading archived bookings...";
+  try{
+    const bookings=await apiRequest("/api/bookings?archived=true");
+    list.innerHTML="";
+    if(!Array.isArray(bookings)||bookings.length===0){
+      list.textContent="No archived bookings.";
+      return;
+    }
+    bookings.forEach(booking=>{
+      const card=document.createElement("div");
+      card.className="history-item";
+      const info=document.createElement("div");
+      info.className="history-info";
+      const name=document.createElement("strong");
+      name.textContent=booking.customer_name||"Unnamed customer";
+      const details=document.createElement("div");
+      details.className="small";
+      details.textContent=(booking.event_date||"Date not set")+" Ã¢â‚¬Â¢ "+(booking.event_location||"Location not set");
+      const packageInfo=document.createElement("div");
+      packageInfo.className="small";
+      packageInfo.textContent=(booking.package_name||"Package")+" Ã¢â‚¬Â¢ "+(booking.guest_count||0)+" guests";
+      const financial=document.createElement("div");
+      financial.className="small";
+      const total=Number(booking.total_cents||0);
+      const paid=Number(booking.amount_paid_cents||0);
+      financial.textContent="Total: "+money(total/100)+" | Paid: "+money(paid/100)+" | Balance: "+money(Math.max(0,total-paid)/100);
+      info.append(name,details,packageInfo,financial);
+      const actions=document.createElement("div");
+      actions.className="history-actions";
+      const restoreButton=document.createElement("button");
+      restoreButton.type="button";
+      restoreButton.textContent="Restore Booking";
+      restoreButton.addEventListener("click",async()=>{
+        if(!confirm("Restore this booking to the active booking list?"))return;
+        restoreButton.disabled=true;
+        restoreButton.textContent="Restoring...";
+        try{
+          const result=await apiRequest("/api/bookings/"+encodeURIComponent(booking.id)+"/restore",{method:"PATCH"});
+          alert(result.message||"Booking restored.");
+          await loadArchivedBookings();
+          await loadBookings();
+        }catch(error){
+          alert("Could not restore booking: "+error.message);
+          restoreButton.disabled=false;
+          restoreButton.textContent="Restore Booking";
+        }
+      });
+      actions.appendChild(restoreButton);
+      card.append(info,actions);
+      list.appendChild(card);
+    });
+  }catch(error){
+    list.textContent="Could not load archived bookings: "+error.message;
+  }
+}
+
+
+function openSavedQuote(quote,forEditing=false){
+  editingQuoteId=forEditing?quote.id:null;
+  editingQuoteNumber=forEditing?(quote.quote_number||null):null;
   $("customer").value=quote.customer_name||"";
   $("customerEmail").value=quote.customer_email||"";
   $("phone").value=quote.customer_phone||"";
@@ -1102,10 +1338,19 @@ function openSavedQuote(quote){
   $("quoteTotal").textContent=money(Number(quote.total_cents||0)/100);
 
   savedQuoteId=quote.id;
-  $("saveQuoteButton").textContent="Quote Saved";
-  $("saveQuoteButton").disabled=true;
 
-  $("quoteResult").scrollIntoView({behavior:"smooth"});
+  if(forEditing){
+    $("quoteResult").style.display="none";
+    $("quoteForm").style.display="";
+    $("quoteSaveStatus").textContent="Editing saved draft";
+    $("saveQuoteButton").textContent="Update";
+    $("saveQuoteButton").disabled=false;
+    $("quoteForm").scrollIntoView({behavior:"smooth"});
+  }else{
+    $("saveQuoteButton").textContent="Quote Saved";
+    $("saveQuoteButton").disabled=true;
+    $("quoteResult").scrollIntoView({behavior:"smooth"});
+  }
 }
 
 function clearForm(){
@@ -1120,6 +1365,8 @@ function clearForm(){
 
   currentQuote=null;
   savedQuoteId=null;
+  editingQuoteId=null;
+  editingQuoteNumber=null;
   $("quoteResult").style.display="none";
   $("saveQuoteButton").disabled=false;
   $("saveQuoteButton").textContent="Save Quote";
@@ -1136,6 +1383,7 @@ $("package").addEventListener("change",updatePackageInfo);
 $("saveQuoteButton").addEventListener("click",saveQuote);
 $("refreshHistoryButton").addEventListener("click",loadQuoteHistory);
 $("refreshBookingsButton").addEventListener("click",loadBookings);
+$("toggleArchivedBookingsButton").addEventListener("click",toggleArchivedBookings);
 $("connectOutlookButton").addEventListener("click",connectOutlook);
 $("refreshOutlookButton").addEventListener("click",checkOutlookStatus);
 $("sendTestEmailButton").addEventListener("click",sendTestEmail);
@@ -1172,3 +1420,4 @@ startApp();
 </script>
 </body>
 </html>
+
