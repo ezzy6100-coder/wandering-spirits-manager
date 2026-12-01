@@ -332,7 +332,7 @@ footer{text-align:center;padding:20px;color:#77786f;font-size:11px}
 
     <div class="actions no-print">
       <button id="saveQuoteButton" type="button">Save Quote</button>
-      <button id="printButton" class="secondary" type="button">Print / Save as PDF</button>
+      <button id="printButton" class="secondary" type="button">Download Quote PDF</button>
       <button id="editButton" class="secondary" type="button">Back to Quote</button>
     </div>
   </section>
@@ -687,6 +687,7 @@ function calculateQuote(){
 
   currentQuote={
     quoteNumber,created,customer,packageName,guests,hours,total,
+      items:lines.map(line=>({quantity:1,description:line.label,unitPrice:line.amount,lineTotal:line.amount})),
     customerEmail:$("customerEmail").value.trim(),
     phone:$("phone").value.trim(),
     eventDate:$("eventDate").value,
@@ -785,6 +786,7 @@ async function saveQuote(){
       total_cents:Math.round(currentQuote.total*100),
       estimated_cost_cents:0,
       internal_notes:currentQuote.notes,
+      quote_items:currentQuote.items||[],
       status:"draft"
     };
 
@@ -1387,7 +1389,27 @@ $("toggleArchivedBookingsButton").addEventListener("click",toggleArchivedBooking
 $("connectOutlookButton").addEventListener("click",connectOutlook);
 $("refreshOutlookButton").addEventListener("click",checkOutlookStatus);
 $("sendTestEmailButton").addEventListener("click",sendTestEmail);
-$("printButton").addEventListener("click",()=>window.print());
+$("printButton").addEventListener("click",async()=>{
+ const button=$("printButton");
+ if(!currentQuote)return;
+ button.disabled=true;
+ try{
+   const {data,error}=await supabaseClient.auth.getSession();
+   if(error||!data.session)throw new Error("Please sign in again.");
+   const q=currentQuote;
+   const displayedTotal=Number($("quoteTotal").textContent.replace(/[^0-9.-]/g,""));
+   const response=await fetch("/api/quote-pdf",{
+     method:"POST",
+     headers:{"Content-Type":"application/json","Authorization":"Bearer "+data.session.access_token},
+     body:JSON.stringify({quote_number:q.quoteNumber,customer_name:q.customer,customer_email:q.customerEmail,customer_phone:q.phone,event_date:q.eventDate,event_location:q.eventLocation,guest_count:q.guests,package_name:q.packageName,total_cents:Math.round(displayedTotal*100),quote_items:Math.abs(displayedTotal-q.total)<0.005?q.items:[],created_at:new Date(q.created||Date.now()).toISOString()})
+   });
+   if(!response.ok)throw new Error("Could not generate PDF.");
+   const url=URL.createObjectURL(await response.blob());
+   const link=document.createElement("a");
+   link.href=url;link.download="Wandering-Spirits-Quote.pdf";document.body.appendChild(link);link.click();link.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),30000);
+ }catch(e){alert(e.message);}finally{button.disabled=false;}
+});
 
 $("editButton").addEventListener("click",()=>{
   $("quoteResult").style.display="none";

@@ -1,9 +1,51 @@
+import PDFDocument from "pdfkit";
 import "dotenv/config";
 import express from "express";
 import helmet from "helmet";
 import crypto from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { ConfidentialClientApplication } from "@azure/msal-node";
+
+function buildWSQuotePDF(q) {
+ return new Promise((resolve,reject)=>{
+ const d=new PDFDocument({size:"LETTER",margin:48});
+ const chunks=[]; d.on("data",c=>chunks.push(c)); d.on("end",()=>resolve(Buffer.concat(chunks))); d.on("error",reject);
+ const blue="#087BFF", dark="#172033";
+ const money=n=>Number(n).toLocaleString("en-US",{style:"currency",currency:"USD"});
+ const total=Number(q.total_cents||0), sub=Math.round(total/1.075);
+ const created=new Date(q.created_at||Date.now()), expires=new Date(created); expires.setDate(expires.getDate()+30);
+ d.polygon([0,0],[612,0],[612,15],[0,65]).fill(blue);
+ d.fillColor(dark).font("Helvetica-Bold").fontSize(30).text("QUOTE",48,78);
+ d.fontSize(10).text("WANDERING SPIRITS",48,118);
+ d.font("Helvetica").fontSize(9).text("Wichita, KS 67228",48,134).text("(316) 452-4306").text("ecall@wanderingspirits.shop");
+ d.fontSize(10).text("Quote: "+(q.quote_number||""),355,82,{width:209}).text("Date: "+created.toLocaleDateString("en-US")).text("Expires: "+expires.toLocaleDateString("en-US"));
+ d.font("Helvetica-Bold").fontSize(11).text("CLIENT",48,190);
+ d.font("Helvetica").fontSize(10).text(String(q.customer_name||""),48,207,{width:245}).text(String(q.customer_email||"")).text(String(q.customer_phone||""));
+ const clientBottom=d.y;
+ d.font("Helvetica-Bold").fontSize(11).text("EVENT",310,190);
+ d.font("Helvetica").fontSize(10).text(String(q.event_date||"To be determined"),310,207,{width:254}).text(String(q.event_location||"")).text("Guests: "+(q.guest_count||""));
+ let y=Math.max(clientBottom,d.y)+24;
+ function header(){d.rect(48,y,516,24).fill(blue);d.fillColor("white").font("Helvetica-Bold").fontSize(9).text("QTY",55,y+8).text("DESCRIPTION",102,y+8).text("UNIT PRICE",375,y+8).text("LINE TOTAL",475,y+8);y+=34;}
+ header();
+ const items=Array.isArray(q.quote_items)&&q.quote_items.length?q.quote_items:[{quantity:1,description:q.package_name||"Mobile bartending",unitPrice:total/100,lineTotal:total/100}];
+ for(const i of items){
+ const qty=Number(i.quantity||1), desc=String(i.description||"Service"), amount=Number(i.lineTotal||0);
+ d.font("Helvetica").fontSize(9);
+ const height=Math.max(25,d.heightOfString(desc,{width:255})+12);
+ if(y+height>700){d.addPage();y=48;header();}
+ d.fillColor(dark).font("Helvetica").fontSize(9).text(String(qty),55,y,{width:40}).text(desc,102,y,{width:255}).text(money(i.unitPrice??amount/qty),365,y,{width:90,align:"right"}).text(money(amount),465,y,{width:90,align:"right"});
+ d.moveTo(48,y+height-5).lineTo(564,y+height-5).strokeColor("#DCE5F0").stroke();y+=height;
+ }
+ if(y+230>740){d.addPage();y=48;}
+ y+=12;
+ d.fillColor(dark).font("Helvetica").fontSize(10).text("Subtotal: "+money(sub/100),300,y,{width:264,align:"right"}).text("Sales tax (7.5% included): "+money((total-sub)/100),300,y+18,{width:264,align:"right"});
+ d.fillColor(blue).font("Helvetica-Bold").fontSize(15).text("TOTAL: "+money(total/100),300,y+40,{width:264,align:"right"});
+ d.fillColor(dark).font("Helvetica-Bold").fontSize(10).text("TERMS & CONDITIONS",48,y+80);
+ d.font("Helvetica").fontSize(9).text("Quote valid for 30 days. A 20% deposit is required to secure the event date. The booking fee, minus the deposit, is 100% refundable if cancelled at least 20 business days before the event. The remaining balance is due 14 days before the event. Alcohol is not included and must be supplied by the client. Alcohol quantity and ordering assistance is complimentary.",48,y+98,{width:516,lineGap:3});
+ d.end();
+ });
+}
+
 const app = express();
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.static("public"));
@@ -154,6 +196,18 @@ async function requireUser(req, res, next) {
   }
 }
 
+
+app.post("/api/quote-pdf", requireUser, async (req,res)=>{
+ try {
+   const q=req.body;
+   if(!q || !Number.isFinite(q.total_cents) || q.total_cents<0) return res.status(400).json({error:"Invalid quote"});
+   const pdf=await buildWSQuotePDF(q);
+   res.set("Content-Type","application/pdf");
+   res.set("Content-Disposition",'attachment; filename="Wandering-Spirits-Quote.pdf"');
+   res.send(pdf);
+ } catch(e){console.error("Quote PDF error:",e.message);res.status(500).json({error:"Could not generate quote PDF."});}
+});
+
 app.get("/api/health", (_req, res) => {
   res.json({
     ok: true,
@@ -211,7 +265,8 @@ app.post("/api/quotes", requireUser, async (req, res) => {
     package_name: q.package_name || "Custom package",
     total_cents: Math.round(Number(q.total_cents)),
     estimated_cost_cents: Math.round(Number(q.estimated_cost_cents || 0)),
-    internal_notes: q.internal_notes || null,
+    quote_items: Array.isArray(q.quote_items) ? q.quote_items : [],
+      internal_notes: q.internal_notes || null,
     status: "draft",
     created_by: req.user.id
   };
@@ -260,6 +315,7 @@ app.put("/api/quotes/:quoteId", requireUser, async (req, res) => {
       package_name: q.package_name || "Custom package",
       total_cents: Math.round(Number(q.total_cents)),
       estimated_cost_cents: Math.round(Number(q.estimated_cost_cents || 0)),
+      quote_items: Array.isArray(q.quote_items) ? q.quote_items : [],
       internal_notes: q.internal_notes || null
     };
 
@@ -453,6 +509,7 @@ app.post("/api/quotes/:quoteId/email", requireUser, async (req, res) => {
               contentType: "Text",
               content: message
             },
+            attachments: [{"@odata.type":"#microsoft.graph.fileAttachment",name:"Wandering-Spirits-Quote.pdf",contentType:"application/pdf",contentBytes:(await buildWSQuotePDF(quote)).toString("base64")}],
             toRecipients: [
               {
                 emailAddress: {
@@ -1339,6 +1396,7 @@ app.post("/api/microsoft/email-quote/:quoteId", requireUser, async (req, res) =>
               contentType: "Text",
               content: message
             },
+            attachments: [{"@odata.type":"#microsoft.graph.fileAttachment",name:"Wandering-Spirits-Quote.pdf",contentType:"application/pdf",contentBytes:(await buildWSQuotePDF(quote)).toString("base64")}],
             toRecipients: [
               {
                 emailAddress: {
